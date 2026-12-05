@@ -69,6 +69,7 @@ class UsbCdcSerial:
 
         if self.ep_out is None or self.ep_in is None:
             raise RuntimeError("CDC Data Bulk endpoints not found")
+        self.setDTR(True)
 
     def _send_control_line_state(self):
         val = (1 if self._dtr else 0) | (2 if self._rts else 0)
