@@ -740,11 +740,11 @@ class BrickMeshApp:
             elif sel == 3:
                 self.run_in_thread(self.apply_config_action, 2)
             elif sel == 4:
-                if self.mc is not None and self.mc.self_info:
-                    info = self.mc.self_info
-                    self.log(f"XIAO: {info.get('name', '?')} | {info.get('radio_freq', '?')} MHz")
-                else:
+                if self.mc is None:
                     self.log("Connect to XIAO first to read info.")
+                else:
+                    info = self.mc.self_info or {}
+                    self.log(f"XIAO: {info.get('name', 'Connected')} | {info.get('radio_freq', '--')} MHz")
             elif sel == 5:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
