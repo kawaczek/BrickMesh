@@ -576,6 +576,10 @@ class BrickMeshApp:
             "dbus-fast",
             "bleak",
             "meshcore",
+            "pypubsub",
+            "protobuf",
+            "tabulate",
+            "packaging",
             "meshtastic",
         ]
         for pkg in pkgs:
