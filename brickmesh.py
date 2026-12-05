@@ -869,8 +869,13 @@ class BrickMeshApp:
                 if self.mc is None:
                     self.log("Connect to XIAO first to read info.")
                 else:
-                    info = self.mc.self_info or {}
-                    self.log(f"XIAO: {info.get('name', 'Connected')} | {info.get('radio_freq', '--')} MHz")
+                    def _read_info():
+                        async def _do():
+                            await self.mc.commands.send_appstart()
+                            info = self.mc.self_info or {}
+                            self.log(f"XIAO: {info.get('name', 'OK')} | {info.get('radio_freq', '--')} MHz")
+                        asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=10)
+                    self.run_in_thread(_read_info)
             elif sel == 6:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.selected_idx = 0
