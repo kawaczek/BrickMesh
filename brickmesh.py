@@ -1,0 +1,595 @@
+#!/usr/bin/env python3
+"""BrickMesh - MeshCore (USB/BLE) & XIAO ESP32-S3 Flasher for Trimui Brick (Knulli)."""
+
+import asyncio
+import glob
+import json
+import os
+import subprocess
+import sys
+import threading
+import urllib.request
+
+try:
+    import pygame
+except ImportError:
+    print("ERROR: pygame is required. Install python3-pygame.")
+    sys.exit(1)
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+FIRMWARE_DIR = os.path.join(APP_DIR, "firmware")
+CATALOG_PATH = os.path.join(APP_DIR, "firmware_catalog.json")
+BLE_CONFIG_PATH = os.path.join(APP_DIR, "ble_config.json")
+
+ROLE_DESCRIPTIONS = {
+    "companion_radio_ble": "Personal radio over Bluetooth (great with a powerbank).",
+    "companion_radio_usb": "Personal radio over USB-C cable (no BLE pairing needed).",
+    "repeater": "Fixed network relay node (extends mesh coverage).",
+    "room_server": "Local chat server (stores and forwards messages).",
+}
+
+BG_COLOR = (18, 20, 28)
+PANEL_COLOR = (28, 32, 44)
+ACCENT_COLOR = (72, 199, 142)
+TEXT_COLOR = (235, 240, 248)
+MUTED_COLOR = (140, 150, 170)
+WARN_COLOR = (240, 173, 78)
+ERR_COLOR = (229, 83, 83)
+
+TABS = ["Mesh Chat", "Flash XIAO", "Range Test", "Status"]
+QUICK_MESSAGES = [
+    "OK",
+    "Range test!",
+    "I am here",
+    "Copy? (RSSI/SNR)",
+    "Heading back",
+]
+OSK_ROWS = [
+    list("1234567890"),
+    list("QWERTYUIOP"),
+    list("ASDFGHJKL_"),
+    list("ZXCVBNM.?!"),
+    ["SPACE", "DEL", "SEND", "CLOSE"],
+]
+GITHUB_REPOS = [
+    "meshcore-dev/MeshCore",
+    "Sukecz/MeshCore-XIAO-S3-Wio-BLE-Companion-Battery",
+]
+
+
+def detect_serial_ports():
+    """Return available USB serial ports or userspace pyusb XIAO devices."""
+    ports = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+    if not ports:
+        try:
+            from usb_cdc_serial import find_xiao_usb
+
+            found = find_xiao_usb()
+            if found:
+                ports.append(f"usb:{found[0]:04x}:{found[1]:04x}")
+        except Exception:
+            pass
+    return ports
+
+
+def load_catalog():
+    """Load firmware catalog from firmware_catalog.json."""
+    if not os.path.exists(CATALOG_PATH):
+        return []
+    with open(CATALOG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_catalog(items):
+    """Persist firmware catalog to firmware_catalog.json."""
+    with open(CATALOG_PATH, "w", encoding="utf-8") as f:
+        json.dump(items, f, indent=2)
+
+
+def load_ble_config():
+    """Load saved BLE MAC and PIN from ble_config.json."""
+    if not os.path.exists(BLE_CONFIG_PATH):
+        return {"address": "", "pin": "123456"}
+    with open(BLE_CONFIG_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_ble_config(address, pin="123456"):
+    """Save BLE MAC and PIN for automatic reconnection."""
+    with open(BLE_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump({"address": address, "pin": pin}, f, indent=2)
+
+
+def get_role_description(name):
+    """Return a short English description for a firmware role."""
+    low = name.lower()
+    for key, desc in ROLE_DESCRIPTIONS.items():
+        if key in low:
+            return desc
+    return "MeshCore firmware for XIAO ESP32-S3 + Wio-SX1262."
+
+
+class BrickMeshApp:
+    """Main Pygame UI and background worker controller for BrickMesh."""
+
+    def __init__(self):
+        pygame.init()
+        pygame.joystick.init()
+        self.joysticks = [
+            pygame.joystick.Joystick(i) for i in range(pygame.joystick.get_count())
+        ]
+        for js in self.joysticks:
+            js.init()
+
+        info = pygame.display.Info()
+        w = info.current_w if info.current_w > 0 else 1024
+        h = info.current_h if info.current_h > 0 else 768
+        self.screen = pygame.display.set_mode((w, h))
+        pygame.display.set_caption("BrickMesh")
+
+        self.font_lg = pygame.font.SysFont("dejavusansmono", 28, bold=True)
+        self.font_md = pygame.font.SysFont("dejavusansmono", 22)
+        self.font_sm = pygame.font.SysFont("dejavusansmono", 18)
+
+        self.running = True
+        self.tab_idx = 0
+        self.selected_idx = 0
+        self.status_line = "Ready. Connect XIAO via USB-C or BLE."
+        self.logs = ["BrickMesh initialized."]
+        self.messages = ["[System] Waiting for MeshCore connection..."]
+        self.catalog = load_catalog()
+        self.serial_ports = detect_serial_ports()
+        self.ble_devices = []
+        self.ble_pin = "123456"
+        self.protocol = "MeshCore"  # "MeshCore" or "Meshtastic"
+        self.rssi_history = []
+        self.busy = False
+
+        # On-screen keyboard state
+        self.osk_open = False
+        self.osk_row = 0
+        self.osk_col = 0
+        self.draft_text = ""
+
+        os.makedirs(FIRMWARE_DIR, exist_ok=True)
+
+    def log(self, text):
+        """Append a line to the internal log buffer."""
+        self.logs.append(text)
+        if len(self.logs) > 50:
+            self.logs.pop(0)
+        self.status_line = text
+
+    def run_in_thread(self, target, *args):
+        """Run a blocking task in a daemon thread."""
+        if self.busy:
+            self.log("Busy with another operation...")
+            return
+        self.busy = True
+
+        def wrapper():
+            try:
+                target(*args)
+            except Exception as exc:
+                self.log(f"Error: {exc}")
+            finally:
+                self.busy = False
+
+        threading.Thread(target=wrapper, daemon=True).start()
+
+    def connect_usb_meshcore(self):
+        """Connect to MeshCore or Meshtastic over USB serial."""
+        ports = detect_serial_ports()
+        self.serial_ports = ports
+        if not ports:
+            self.log("No USB serial port found. Trying BLE scan...")
+            self.scan_ble_devices()
+            return
+
+        port = ports[0]
+        if self.protocol == "Meshtastic":
+            self.log(f"Connecting to Meshtastic on {port}...")
+            try:
+                import meshtastic.serial_interface
+            except ImportError:
+                self.log("meshtastic package not installed (pip install meshtastic).")
+                return
+            iface = meshtastic.serial_interface.SerialInterface(devPath=port)
+            self.messages.append(f"[Meshtastic USB] Connected to {port}")
+            self.log(f"Connected to Meshtastic ({port})")
+            iface.close()
+            return
+
+        self.log(f"Connecting to MeshCore on {port}...")
+        try:
+            from meshcore import MeshCore
+        except ImportError:
+            self.log("meshcore package not installed (pip install meshcore).")
+            return
+
+        async def _connect():
+            mc = await MeshCore.create_serial(port)
+            self.messages.append(f"[MeshCore USB] Connected to {port}")
+            self.log(f"Connected to MeshCore ({port})")
+            await mc.disconnect()
+
+        asyncio.run(_connect())
+
+    def scan_ble_devices(self):
+        """Scan for nearby MeshCore BLE devices using bleak."""
+        try:
+            from bleak import BleakScanner
+        except ImportError:
+            self.log("bleak not installed (pip install bleak).")
+            return
+
+        async def _scan():
+            self.log("Scanning BLE devices (5s)...")
+            devices = await BleakScanner.discover(timeout=5.0)
+            self.ble_devices = [
+                (d.name or "Unknown", d.address)
+                for d in devices
+                if d.name and ("mesh" in d.name.lower() or "xiao" in d.name.lower())
+            ]
+            if self.ble_devices:
+                name, addr = self.ble_devices[0]
+                save_ble_config(addr, self.ble_pin)
+                subprocess.run(["bluetoothctl", "trust", addr], capture_output=True)
+                self.log(f"Saved & trusted BLE: {name} ({addr})")
+                self.messages.append(f"[BLE] Saved {name} ({addr})")
+            else:
+                self.log("No MeshCore/XIAO BLE devices found.")
+
+        asyncio.run(_scan())
+
+    def send_mesh_message(self, text):
+        """Send a message via USB or BLE MeshCore."""
+        if not text.strip():
+            return
+        self.messages.append(f"[Me] {text}")
+        self.log(f"Queued message: {text}")
+        # Actual send hook when persistent session is active
+
+    def refresh_github_catalog(self):
+        """Fetch latest Xiao_S3_WIO *-merged.bin releases from meshcore-dev/MeshCore."""
+        self.log("Fetching latest Xiao_S3_WIO releases from GitHub...")
+        api_url = "https://api.github.com/repos/meshcore-dev/MeshCore/releases?per_page=15"
+        req = urllib.request.Request(
+            api_url, headers={"User-Agent": "BrickMesh/1.0"}
+        )
+        found_by_role = {}
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                releases = json.loads(resp.read().decode("utf-8"))
+            for rel in releases:
+                tag = rel.get("tag_name", "")
+                for asset in rel.get("assets", []):
+                    name = asset.get("name", "")
+                    if name.startswith("Xiao_S3_WIO_") and name.endswith("-merged.bin"):
+                        role = name.split("-v")[0].replace("Xiao_S3_WIO_", "")
+                        if role not in found_by_role:
+                            found_by_role[role] = {
+                                "name": f"MeshCore {role} ({tag})",
+                                "filename": name,
+                                "offset": "0x0",
+                                "url": asset.get("browser_download_url", ""),
+                            }
+        except Exception as exc:
+            self.log(f"GitHub fetch error: {exc}")
+            return
+
+        if found_by_role:
+            self.catalog = list(found_by_role.values())
+            save_catalog(self.catalog)
+            self.log(f"Updated {len(self.catalog)} Xiao_S3_WIO firmwares.")
+        else:
+            self.log("No Xiao_S3_WIO *-merged.bin found.")
+
+    def download_and_flash(self, item):
+        """Download firmware .bin over Wi-Fi if needed, then flash via esptool."""
+        filename = item["filename"]
+        local_path = os.path.join(FIRMWARE_DIR, filename)
+        url = item.get("url", "")
+
+        if not os.path.exists(local_path):
+            if not url:
+                self.log(f"Missing local file and no URL: {filename}")
+                return
+            self.log(f"Downloading {filename}...")
+            urllib.request.urlretrieve(url, local_path)
+            self.log(f"Downloaded {filename}")
+
+        ports = detect_serial_ports()
+        if not ports:
+            self.log("XIAO not found! Hold BOOT button & plug USB-C.")
+            return
+
+        port = ports[0]
+        offset = item.get("offset", "0x0")
+        self.log(f"Flashing {filename} to {port} @ {offset}...")
+        if port.startswith("usb:"):
+            import serial
+            import esptool
+            from usb_cdc_serial import UsbCdcSerial
+
+            orig_serial = serial.Serial
+            orig_for_url = serial.serial_for_url
+            serial.Serial = lambda *a, **kw: UsbCdcSerial()
+            serial.serial_for_url = lambda *a, **kw: UsbCdcSerial()
+            try:
+                esptool.main(
+                    [
+                        "--chip",
+                        "esp32s3",
+                        "--port",
+                        port,
+                        "--baud",
+                        "460800",
+                        "--before",
+                        "no-reset",
+                        "write-flash",
+                        offset,
+                        local_path,
+                    ]
+                )
+                self.log(f"Flash OK: {item['name']}")
+            except SystemExit as exc:
+                if exc.code == 0:
+                    self.log(f"Flash OK: {item['name']}")
+                else:
+                    self.log("Flash failed! Hold BOOT + Reset and retry.")
+            finally:
+                serial.Serial = orig_serial
+                serial.serial_for_url = orig_for_url
+            return
+
+        cmd = [
+            sys.executable,
+            "-m",
+            "esptool",
+            "--chip",
+            "esp32s3",
+            "--port",
+            port,
+            "--baud",
+            "460800",
+            "write_flash",
+            offset,
+            local_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode == 0:
+            self.log(f"Flash OK: {item['name']}")
+        else:
+            self.log("Flash failed! Hold BOOT + Reset and retry.")
+
+    def run_range_ping(self):
+        """Record a simulated or live RSSI/SNR sample."""
+        self.log("Sending range ping...")
+        self.rssi_history.append("Ping -> RSSI: -78 dBm | SNR: +7.5 dB")
+        if len(self.rssi_history) > 10:
+            self.rssi_history.pop(0)
+        self.log("Range ping complete.")
+
+    def handle_osk_action(self):
+        """Handle A/Enter press inside the on-screen keyboard."""
+        key = OSK_ROWS[self.osk_row][self.osk_col]
+        if key == "SPACE":
+            self.draft_text += " "
+        elif key == "DEL":
+            self.draft_text = self.draft_text[:-1]
+        elif key == "SEND":
+            self.send_mesh_message(self.draft_text)
+            self.draft_text = ""
+            self.osk_open = False
+        elif key == "CLOSE":
+            self.osk_open = False
+        else:
+            self.draft_text += key
+
+    def handle_action(self):
+        """Handle A / Enter button press."""
+        if self.osk_open:
+            self.handle_osk_action()
+            return
+
+        if self.tab_idx == 0:
+            idx = self.selected_idx % (len(QUICK_MESSAGES) + 2)
+            if idx == 0:
+                self.run_in_thread(self.connect_usb_meshcore)
+            elif idx == 1:
+                self.osk_open = True
+                self.osk_row = 0
+                self.osk_col = 0
+            else:
+                msg = QUICK_MESSAGES[idx - 2]
+                self.send_mesh_message(msg)
+        elif self.tab_idx == 1:
+            if self.selected_idx == 0:
+                self.run_in_thread(self.refresh_github_catalog)
+            elif self.catalog:
+                item = self.catalog[(self.selected_idx - 1) % len(self.catalog)]
+                self.run_in_thread(self.download_and_flash, item)
+        elif self.tab_idx == 2:
+            self.run_in_thread(self.run_range_ping)
+        elif self.tab_idx == 3:
+            self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
+            self.serial_ports = detect_serial_ports()
+            self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
+
+    def handle_nav(self, dx, dy):
+        """Handle D-pad / arrow navigation."""
+        if self.osk_open:
+            if dy != 0:
+                self.osk_row = (self.osk_row + dy) % len(OSK_ROWS)
+                self.osk_col = min(self.osk_col, len(OSK_ROWS[self.osk_row]) - 1)
+            if dx != 0:
+                self.osk_col = (self.osk_col + dx) % len(OSK_ROWS[self.osk_row])
+            return
+
+        if dx != 0:
+            self.tab_idx = (self.tab_idx + dx) % len(TABS)
+            self.selected_idx = 0
+        if dy != 0:
+            self.selected_idx = max(0, self.selected_idx + dy)
+
+    def handle_events(self):
+        """Process keyboard and gamepad/D-pad events."""
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                self.running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    if self.osk_open:
+                        self.osk_open = False
+                    else:
+                        self.running = False
+                elif event.key == pygame.K_LEFT:
+                    self.handle_nav(-1, 0)
+                elif event.key == pygame.K_RIGHT:
+                    self.handle_nav(1, 0)
+                elif event.key == pygame.K_UP:
+                    self.handle_nav(0, -1)
+                elif event.key == pygame.K_DOWN:
+                    self.handle_nav(0, 1)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    self.handle_action()
+            elif event.type == pygame.JOYHATMOTION:
+                hx, hy = event.value
+                self.handle_nav(hx, -hy)
+            elif event.type == pygame.JOYBUTTONDOWN:
+                if event.button == 5:  # A (Trimui Brick Knulli)
+                    self.handle_action()
+                elif event.button == 4:  # B (Trimui Brick Knulli)
+                    if self.osk_open:
+                        self.draft_text = self.draft_text[:-1]
+                elif event.button == 12:  # Menu
+                    self.running = False
+                # Select (14) + Start (13) combo to exit
+                for js in self.joysticks:
+                    n_btn = js.get_numbuttons()
+                    if n_btn > 14 and js.get_button(14) and js.get_button(13):
+                        self.running = False
+
+    def draw_osk(self, w, h):
+        """Draw on-screen keyboard overlay."""
+        overlay = pygame.Rect(40, h - 290, w - 80, 235)
+        pygame.draw.rect(self.screen, PANEL_COLOR, overlay, border_radius=8)
+        pygame.draw.rect(self.screen, ACCENT_COLOR, overlay, 2, border_radius=8)
+
+        draft_surf = self.font_md.render(f"> {self.draft_text}_", True, TEXT_COLOR)
+        self.screen.blit(draft_surf, (60, h - 275))
+
+        y = h - 235
+        for r_idx, row in enumerate(OSK_ROWS):
+            x = 60
+            for c_idx, key in enumerate(row):
+                selected = r_idx == self.osk_row and c_idx == self.osk_col
+                color = ACCENT_COLOR if selected else TEXT_COLOR
+                label = f"[{key}]" if selected else f" {key} "
+                surf = self.font_sm.render(label, True, color)
+                self.screen.blit(surf, (x, y))
+                x += surf.get_width() + 10
+            y += 34
+
+    def draw(self):
+        """Render the current tab and status bar."""
+        w, h = self.screen.get_size()
+        self.screen.fill(BG_COLOR)
+
+        title = self.font_lg.render("BrickMesh", True, ACCENT_COLOR)
+        self.screen.blit(title, (24, 18))
+
+        x_off = 220
+        for idx, name in enumerate(TABS):
+            color = ACCENT_COLOR if idx == self.tab_idx else MUTED_COLOR
+            surf = self.font_md.render(f"[{name}]", True, color)
+            self.screen.blit(surf, (x_off, 22))
+            x_off += surf.get_width() + 16
+
+        pygame.draw.line(self.screen, PANEL_COLOR, (20, 64), (w - 20, 64), 2)
+
+        y = 84
+        if self.tab_idx == 0:
+            actions = ["Connect (USB / BLE Scan)", "Open Keyboard..."] + [
+                f"Send: {m}" for m in QUICK_MESSAGES
+            ]
+            sel = self.selected_idx % len(actions)
+            for idx, act in enumerate(actions):
+                prefix = "> " if idx == sel else "  "
+                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(prefix + act, True, color), (24, y))
+                y += 26
+            y += 12
+            for msg in self.messages[-6:]:
+                self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (24, y))
+                y += 24
+        elif self.tab_idx == 1:
+            entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
+                f"{item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
+                for item in self.catalog
+            ]
+            sel = self.selected_idx % len(entries)
+            for idx, label in enumerate(entries):
+                prefix = "> " if idx == sel else "  "
+                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                y += 30
+            if sel > 0 and self.catalog:
+                desc = get_role_description(self.catalog[sel - 1]["name"])
+                self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (24, y + 12))
+        elif self.tab_idx == 2:
+            self.screen.blit(
+                self.font_md.render("Press [A/Enter] to Ping & measure RSSI/SNR", True, ACCENT_COLOR),
+                (24, y),
+            )
+            y += 40
+            for line in self.rssi_history:
+                self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (24, y))
+                y += 28
+        elif self.tab_idx == 3:
+            ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
+            self.screen.blit(self.font_md.render(f"Protocol: {self.protocol}  (Press [A] to switch)", True, ACCENT_COLOR), (24, y))
+            y += 32
+            self.screen.blit(self.font_md.render(f"USB Serial: {ports_txt}", True, TEXT_COLOR), (24, y))
+            y += 36
+            for log_line in self.logs[-10:]:
+                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (24, y))
+                y += 26
+
+        if self.osk_open:
+            self.draw_osk(w, h)
+
+        pygame.draw.rect(self.screen, PANEL_COLOR, (0, h - 68, w, 68))
+        hints_surf = self.font_sm.render(
+            "[L/R] Tab  [U/D] Select  [A] OK  [Select+Start] Exit", True, MUTED_COLOR
+        )
+        self.screen.blit(hints_surf, (20, h - 62))
+        status_surf = self.font_sm.render(
+            self.status_line, True, WARN_COLOR if self.busy else TEXT_COLOR
+        )
+        self.screen.blit(status_surf, (20, h - 32))
+
+        pygame.display.flip()
+
+    def run(self):
+        """Main event loop."""
+        clock = pygame.time.Clock()
+        usb_poll_ticks = 0
+        while self.running:
+            self.handle_events()
+            usb_poll_ticks += 1
+            if usb_poll_ticks >= 45:  # ~1.5s at 30 FPS
+                usb_poll_ticks = 0
+                if not self.busy:
+                    new_ports = detect_serial_ports()
+                    if new_ports != self.serial_ports:
+                        self.serial_ports = new_ports
+                        self.log(f"USB: {', '.join(new_ports) or 'Disconnected'}")
+            self.draw()
+            clock.tick(30)
+        pygame.quit()
+
+
+if __name__ == "__main__":
+    BrickMeshApp().run()

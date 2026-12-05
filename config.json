@@ -1,0 +1,5 @@
+{
+    "label": "BrickMesh",
+    "icon": "icon.png",
+    "launch": "launch.sh"
+}

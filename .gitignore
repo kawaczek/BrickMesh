@@ -1,0 +1,6 @@
+lib/
+firmware/
+__pycache__/
+*.pyc
+*.log
+ble_config.json

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "MeshCore Companion BLE (XIAO S3 Wio)",
+    "filename": "meshcore-xiao-s3-wio-companion-ble.bin",
+    "offset": "0x0",
+    "url": ""
+  },
+  {
+    "name": "MeshCore Companion USB (XIAO S3 Wio)",
+    "filename": "meshcore-xiao-s3-wio-companion-usb.bin",
+    "offset": "0x0",
+    "url": ""
+  },
+  {
+    "name": "MeshCore Repeater (XIAO S3 Wio)",
+    "filename": "meshcore-xiao-s3-wio-repeater.bin",
+    "offset": "0x0",
+    "url": ""
+  },
+  {
+    "name": "MeshCore Room Server (XIAO S3 Wio)",
+    "filename": "meshcore-xiao-s3-wio-room-server.bin",
+    "offset": "0x0",
+    "url": ""
+  }
+]
