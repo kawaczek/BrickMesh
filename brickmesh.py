@@ -930,21 +930,29 @@ class BrickMeshApp:
         content_w = w - content_x - 16
 
         # Header Bar
+        proto_col = ACCENT_COLOR if self.protocol == "MeshCore" else (77, 166, 255)
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 48), border_radius=10)
         pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 48), 1, border_radius=10)
-        title = self.font_md.render("BrickMesh", True, ACCENT_COLOR)
+        title = self.font_md.render("BrickMesh", True, proto_col)
         self.screen.blit(title, (28, 22))
 
         if self.busy:
             badge_txt, badge_col = "BUSY...", WARN_COLOR
         elif self.mc is not None or self.mt is not None:
-            badge_txt, badge_col = "CONNECTED", ACCENT_COLOR
+            badge_txt, badge_col = "CONNECTED", proto_col
         else:
             badge_txt, badge_col = "OFFLINE", ERR_COLOR
         badge = self.font_sm.render(badge_txt, True, BG_COLOR)
         bw = badge.get_width() + 18
         pygame.draw.rect(self.screen, badge_col, (w - bw - 26, 20, bw, 28), border_radius=14)
         self.screen.blit(badge, (w - bw - 17, 24))
+
+        # Protocol Pill next to Status Pill
+        p_surf = self.font_sm.render(self.protocol.upper(), True, BG_COLOR)
+        pw_pill = p_surf.get_width() + 18
+        px_pill = w - bw - pw_pill - 36
+        pygame.draw.rect(self.screen, proto_col, (px_pill, 20, pw_pill, 28), border_radius=14)
+        self.screen.blit(p_surf, (px_pill + 9, 24))
 
         # Left Sidebar Card
         sb_border = ACCENT_COLOR if self.focus == "sidebar" else CARD_BORDER
