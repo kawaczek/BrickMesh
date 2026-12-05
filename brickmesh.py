@@ -715,7 +715,7 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
-            sel = self.selected_idx % 6
+            sel = self.selected_idx % 7
             if sel == 0:
                 self.osk_mode = "name"
                 self.draft_text = "BrickMesh"
@@ -736,6 +736,12 @@ class BrickMeshApp:
             elif sel == 3:
                 self.run_in_thread(self.apply_config_action, 2)
             elif sel == 4:
+                if self.mc is not None and self.mc.self_info:
+                    info = self.mc.self_info
+                    self.log(f"XIAO: {info.get('name', '?')} | {info.get('radio_freq', '?')} MHz")
+                else:
+                    self.log("Connect to XIAO first to read info.")
+            elif sel == 5:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
