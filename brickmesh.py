@@ -217,12 +217,14 @@ class BrickMeshApp:
             target_port = port
             if port.startswith("usb:"):
                 import pty
+                import tty
                 from usb_cdc_serial import UsbCdcSerial
 
                 usb_ser = UsbCdcSerial()
                 usb_ser.setDTR(True)
                 usb_ser.setRTS(False)
                 pty_master, pty_slave = pty.openpty()
+                tty.setraw(pty_slave)
                 target_port = os.ttyname(pty_slave)
                 stop_flag = [False]
 
