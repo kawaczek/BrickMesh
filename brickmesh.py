@@ -23,6 +23,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE_DIR = os.path.join(APP_DIR, "firmware")
 CATALOG_PATH = os.path.join(APP_DIR, "firmware_catalog.json")
 BLE_CONFIG_PATH = os.path.join(APP_DIR, "ble_config.json")
+SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 
 ROLE_DESCRIPTIONS = {
     "companion_radio_ble": "Personal radio over Bluetooth (great with a powerbank).",
@@ -110,6 +111,20 @@ def save_ble_config(address, pin="123456"):
         json.dump({"address": address, "pin": pin}, f, indent=2)
 
 
+def load_settings():
+    """Load persisted app settings from settings.json."""
+    if not os.path.exists(SETTINGS_PATH):
+        return {"protocol": "MeshCore", "preset_idx": 0}
+    with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_settings(protocol, preset_idx):
+    """Persist app settings to settings.json."""
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump({"protocol": protocol, "preset_idx": preset_idx}, f, indent=2)
+
+
 def get_role_description(name):
     """Return a short English description for a firmware role."""
     low = name.lower()
@@ -152,12 +167,13 @@ class BrickMeshApp:
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
         self.ble_pin = "123456"
-        self.protocol = "MeshCore"  # "MeshCore" or "Meshtastic"
+        _st = load_settings()
+        self.protocol = _st.get("protocol", "MeshCore")
         self.nodes_list = []
         self.rssi_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
-        self.preset_idx = 0
+        self.preset_idx = _st.get("preset_idx", 0) % len(RADIO_PRESETS)
         self.busy = False
         self.mc = None
         self.mt = None
@@ -702,6 +718,7 @@ class BrickMeshApp:
                     self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
                 )
             self.log(f"Preset: {p[0]} ({p[1]} MHz)")
+            save_settings(self.protocol, self.preset_idx)
             self.preset_popup = False
             return
         if self.flash_popup is not None:
@@ -779,6 +796,7 @@ class BrickMeshApp:
                     self.log(f"XIAO: {info.get('name', 'Connected')} | {info.get('radio_freq', '--')} MHz")
             elif sel == 6:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
+                save_settings(self.protocol, self.preset_idx)
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
             else:
