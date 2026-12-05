@@ -328,7 +328,7 @@ class BrickMeshApp:
                 res = None
             self.mc = mc
             info = (getattr(res, "payload", None) if res else None) or mc.self_info or {}
-            if isinstance(info, dict) and info:
+            if isinstance(info, dict) and "radio_freq" in info:
                 self.xiao_status = {
                     "name": str(info.get("name", "Unnamed")),
                     "freq": f"{info.get('radio_freq', '--')} MHz",
