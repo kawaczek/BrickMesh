@@ -1048,15 +1048,27 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (cx, y))
                 y += 24
         elif self.tab_idx == 1:
-            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, ACCENT_COLOR), (cx, y))
+            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, proto_col), (cx, y))
             y += 34
             self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (cx, y))
             y += 28
+            # Mini Node Radar Map on the right side
+            rx, ry, rr = w - 110, 175, 70
+            pygame.draw.circle(self.screen, BG_COLOR, (rx, ry), rr)
+            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr, 1)
+            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr // 2, 1)
+            pygame.draw.circle(self.screen, proto_col, (rx, ry), 5)
+            import math
+            for idx, node in enumerate(self.nodes_list[:8]):
+                ang = (idx * 2 * math.pi) / max(1, min(8, len(self.nodes_list)))
+                nx = int(rx + (rr - 16) * math.cos(ang))
+                ny = int(ry + (rr - 16) * math.sin(ang))
+                pygame.draw.circle(self.screen, WARN_COLOR, (nx, ny), 4)
             if not self.nodes_list:
                 empty_msg = (
-                    "Connected: 0 nodes in range (try Advert in Config)."
-                    if self.mc is not None
-                    else "Not connected. Press Connect in Mesh Chat."
+                    "Connected: 0 nodes in range."
+                    if (self.mc is not None or self.mt is not None)
+                    else "Not connected. Press Connect in Chat."
                 )
                 self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (cx, y))
             else:
