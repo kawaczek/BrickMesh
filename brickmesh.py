@@ -280,42 +280,6 @@ class BrickMeshApp:
         async def _connect():
             from meshcore import EventType
 
-            if port.startswith("usb:"):
-                from usb_cdc_serial import UsbMeshCoreConnection
-
-                def _raw(direction, payload):
-                    self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
-
-                mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
-                await mc.connect()
-                await mc.commands.send_appstart()
-            else:
-                mc = await MeshCore.create_serial(port)
-            self.mc = mc
-            info = mc.self_info or {}
-            if info:
-                self.xiao_status = {
-                    "name": str(info.get("name", "Unnamed")),
-                    "freq": f"{info.get('radio_freq', '--')} MHz",
-                    "bw": str(info.get("radio_bw", "--")),
-                    "sf": str(info.get("radio_sf", "--")),
-                    "cr": str(info.get("radio_cr", "--")),
-                    "tx": f"{info.get('tx_power', '--')} dBm",
-                    "key": str(info.get("public_key", "--"))[:16] + "...",
-                }
-            name = info.get("name", "MeshCore")
-            self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
-            self.log(f"Connected to {name} ({port})")
-
-            def _on_rx(event):
-                self.last_rx_ts = time.monotonic()
-                txt = getattr(event, "payload", {}).get("text", str(event))
-                self.messages.append(f"[RX] {txt}")
-
-            def _on_adv(event):
-                self.last_rx_ts = time.monotonic()
-                self.last_advert_ts = time.monotonic()
-
             def _on_self_info(event):
                 inf = getattr(event, "payload", None) or mc.self_info or {}
                 if isinstance(inf, dict) and inf:
@@ -330,10 +294,51 @@ class BrickMeshApp:
                     }
 
             try:
+                mc.subscribe(EventType.SELF_INFO, _on_self_info)
+            except Exception:
+                pass
+
+            if port.startswith("usb:"):
+                from usb_cdc_serial import UsbMeshCoreConnection
+
+                def _raw(direction, payload):
+                    self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
+
+                mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
+                await mc.connect()
+                res = await mc.commands.send_appstart()
+            else:
+                mc = await MeshCore.create_serial(port)
+                res = None
+            self.mc = mc
+            info = (getattr(res, "payload", None) if res else None) or mc.self_info or {}
+            if isinstance(info, dict) and info:
+                self.xiao_status = {
+                    "name": str(info.get("name", "Unnamed")),
+                    "freq": f"{info.get('radio_freq', '--')} MHz",
+                    "bw": str(info.get("radio_bw", "--")),
+                    "sf": str(info.get("radio_sf", "--")),
+                    "cr": str(info.get("radio_cr", "--")),
+                    "tx": f"{info.get('tx_power', '--')} dBm",
+                    "key": str(info.get("public_key", "--"))[:16] + "...",
+                }
+            name = info.get("name", "MeshCore") if isinstance(info, dict) else "MeshCore"
+            self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
+            self.log(f"Connected to {name} ({port})")
+
+            def _on_rx(event):
+                self.last_rx_ts = time.monotonic()
+                txt = getattr(event, "payload", {}).get("text", str(event))
+                self.messages.append(f"[RX] {txt}")
+
+            def _on_adv(event):
+                self.last_rx_ts = time.monotonic()
+                self.last_advert_ts = time.monotonic()
+
+            try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
-                mc.subscribe(EventType.SELF_INFO, _on_self_info)
             except Exception:
                 pass
             await self._refresh_nodes_async()
