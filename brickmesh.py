@@ -796,25 +796,34 @@ class BrickMeshApp:
                         self.running = False
 
     def draw_osk(self, w, h):
-        """Draw on-screen keyboard overlay."""
-        overlay = pygame.Rect(40, h - 290, w - 80, 235)
-        pygame.draw.rect(self.screen, PANEL_COLOR, overlay, border_radius=8)
-        pygame.draw.rect(self.screen, ACCENT_COLOR, overlay, 2, border_radius=8)
+        """Draw modern keycap on-screen keyboard overlay."""
+        ow, oh = w - 60, 290
+        ox, oy = 30, h - oh - 76
+        pygame.draw.rect(self.screen, PANEL_COLOR, (ox, oy, ow, oh), border_radius=12)
+        pygame.draw.rect(self.screen, ACCENT_COLOR, (ox, oy, ow, oh), 2, border_radius=12)
 
+        # Input box
+        pygame.draw.rect(self.screen, BG_COLOR, (ox + 16, oy + 14, ow - 32, 38), border_radius=8)
+        pygame.draw.rect(self.screen, CARD_BORDER, (ox + 16, oy + 14, ow - 32, 38), 1, border_radius=8)
         draft_surf = self.font_md.render(f"> {self.draft_text}_", True, TEXT_COLOR)
-        self.screen.blit(draft_surf, (60, h - 275))
+        self.screen.blit(draft_surf, (ox + 26, oy + 22))
 
-        y = h - 235
+        y = oy + 64
         for r_idx, row in enumerate(OSK_ROWS):
-            x = 60
+            x = ox + 18
             for c_idx, key in enumerate(row):
                 selected = r_idx == self.osk_row and c_idx == self.osk_col
-                color = ACCENT_COLOR if selected else TEXT_COLOR
-                label = f"[{key}]" if selected else f" {key} "
-                surf = self.font_sm.render(label, True, color)
-                self.screen.blit(surf, (x, y))
-                x += surf.get_width() + 10
-            y += 34
+                kw = max(44, len(key) * 14 + 22)
+                kh = 36
+                bg = ACCENT_COLOR if selected else BG_COLOR
+                fg = BG_COLOR if selected else TEXT_COLOR
+                pygame.draw.rect(self.screen, bg, (x, y, kw, kh), border_radius=6)
+                if not selected:
+                    pygame.draw.rect(self.screen, CARD_BORDER, (x, y, kw, kh), 1, border_radius=6)
+                surf = self.font_sm.render(key, True, fg)
+                self.screen.blit(surf, (x + (kw - surf.get_width()) // 2, y + 8))
+                x += kw + 8
+            y += 42
 
     def draw(self):
         """Render the current tab and status bar."""
