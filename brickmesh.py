@@ -784,16 +784,20 @@ class BrickMeshApp:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
                     else:
-                        self.mt.localNode.localConfig.lora.region = 3
-                        self.mt.localNode.writeConfig("lora")
-                        self.log("Meshtastic Region set: EU_868")
+                        def _set_reg():
+                            self.mt.localNode.localConfig.lora.region = 3
+                            self.mt.localNode.writeConfig("lora")
+                            self.log("Meshtastic Region set: EU_868")
+                        self.run_in_thread(_set_reg)
                 elif sel == 1:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
                     else:
-                        self.mt.localNode.localConfig.lora.modem_preset = 0
-                        self.mt.localNode.writeConfig("lora")
-                        self.log("Meshtastic Modem set: LONG_FAST")
+                        def _set_mod():
+                            self.mt.localNode.localConfig.lora.modem_preset = 0
+                            self.mt.localNode.writeConfig("lora")
+                            self.log("Meshtastic Modem set: LONG_FAST")
+                        self.run_in_thread(_set_mod)
                 elif sel == 2:
                     if self.mt is not None and getattr(self.mt, "nodes", None):
                         self.nodes_list = [
@@ -1017,9 +1021,13 @@ class BrickMeshApp:
             )
             sel = self.selected_idx % len(actions)
             for idx, act in enumerate(actions):
-                prefix = "> " if idx == sel else "  "
-                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + act, True, color), (cx, y))
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 24), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
                 y += 26
             y += 12
             for msg in self.messages[-6:]:
@@ -1048,9 +1056,13 @@ class BrickMeshApp:
             ]
             sel = self.selected_idx % len(entries)
             for idx, label in enumerate(entries):
-                prefix = "> " if idx == sel else "  "
-                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 26), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(label, True, color), (cx, y))
                 y += 30
             if sel > 0 and self.catalog:
                 desc = get_role_description(self.catalog[sel - 1]["name"])
