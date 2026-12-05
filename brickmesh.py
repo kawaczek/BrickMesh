@@ -143,6 +143,7 @@ class BrickMeshApp:
 
         self.running = True
         self.tab_idx = 0
+        self.focus = "sidebar"  # "sidebar" or "content"
         self.selected_idx = 0
         self.status_line = "Ready. Connect XIAO via USB-C or BLE."
         self.logs = ["BrickMesh initialized."]
@@ -678,6 +679,11 @@ class BrickMeshApp:
             self.tab_idx = self.menu_idx % len(TABS)
             self.selected_idx = 0
             self.menu_open = False
+            self.focus = "content"
+            return
+        if self.focus == "sidebar":
+            self.focus = "content"
+            self.selected_idx = 0
             return
         if self.osk_open:
             self.handle_osk_action()
@@ -750,11 +756,18 @@ class BrickMeshApp:
                 self.osk_col = (self.osk_col + dx) % len(OSK_ROWS[self.osk_row])
             return
 
-        if dx != 0:
-            self.tab_idx = (self.tab_idx + dx) % len(TABS)
-            self.selected_idx = 0
-        if dy != 0:
-            self.selected_idx = max(0, self.selected_idx + dy)
+        if self.focus == "sidebar":
+            if dy != 0:
+                self.tab_idx = (self.tab_idx + dy) % len(TABS)
+                self.selected_idx = 0
+            if dx > 0:
+                self.focus = "content"
+                self.selected_idx = 0
+        else:
+            if dx < 0:
+                self.focus = "sidebar"
+            elif dy != 0:
+                self.selected_idx = max(0, self.selected_idx + dy)
 
     def handle_events(self):
         """Process keyboard and gamepad/D-pad events."""
@@ -853,8 +866,9 @@ class BrickMeshApp:
         self.screen.blit(badge, (w - bw - 17, 24))
 
         # Left Sidebar Card
+        sb_border = ACCENT_COLOR if self.focus == "sidebar" else CARD_BORDER
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
-        pygame.draw.rect(self.screen, CARD_BORDER, (14, 68, sidebar_w, h - 144), 1, border_radius=10)
+        pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
         short_tabs = ["Chat", "Nodes", "Flash", "Range", "Settings"]
         for idx, tname in enumerate(short_tabs):
@@ -868,8 +882,9 @@ class BrickMeshApp:
             sy += 42
 
         # Right Content Card
+        ct_border = ACCENT_COLOR if self.focus == "content" else CARD_BORDER
         pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
-        pygame.draw.rect(self.screen, CARD_BORDER, (content_x, 68, content_w, h - 144), 1, border_radius=10)
+        pygame.draw.rect(self.screen, ct_border, (content_x, 68, content_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
 
         y = 84
         cx = content_x + 16
