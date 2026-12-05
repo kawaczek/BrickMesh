@@ -316,10 +316,24 @@ class BrickMeshApp:
                 self.last_rx_ts = time.monotonic()
                 self.last_advert_ts = time.monotonic()
 
+            def _on_self_info(event):
+                inf = getattr(event, "payload", None) or mc.self_info or {}
+                if isinstance(inf, dict) and inf:
+                    self.xiao_status = {
+                        "name": str(inf.get("name", "Unnamed")),
+                        "freq": f"{inf.get('radio_freq', '--')} MHz",
+                        "bw": str(inf.get("radio_bw", "--")),
+                        "sf": str(inf.get("radio_sf", "--")),
+                        "cr": str(inf.get("radio_cr", "--")),
+                        "tx": f"{inf.get('tx_power', '--')} dBm",
+                        "key": str(inf.get("public_key", "--"))[:16] + "...",
+                    }
+
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
+                mc.subscribe(EventType.SELF_INFO, _on_self_info)
             except Exception:
                 pass
             await self._refresh_nodes_async()
