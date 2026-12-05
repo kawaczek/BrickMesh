@@ -169,6 +169,8 @@ class BrickMeshApp:
         if len(self.logs) > 50:
             self.logs.pop(0)
         self.status_line = text
+        if getattr(self, "flash_popup", None) is not None and not self.flash_popup.get("done"):
+            self.flash_popup["status"] = text
 
     def run_in_thread(self, target, *args):
         """Run a blocking task in a daemon thread."""
