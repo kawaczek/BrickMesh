@@ -778,6 +778,38 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
+            if self.protocol == "Meshtastic":
+                sel = self.selected_idx % 5
+                if sel == 0:
+                    if self.mt is None:
+                        self.log("Connect to Meshtastic first.")
+                    else:
+                        self.mt.localNode.localConfig.lora.region = 3
+                        self.mt.localNode.writeConfig("lora")
+                        self.log("Meshtastic Region set: EU_868")
+                elif sel == 1:
+                    if self.mt is None:
+                        self.log("Connect to Meshtastic first.")
+                    else:
+                        self.mt.localNode.localConfig.lora.modem_preset = 0
+                        self.mt.localNode.writeConfig("lora")
+                        self.log("Meshtastic Modem set: LONG_FAST")
+                elif sel == 2:
+                    if self.mt is not None and getattr(self.mt, "nodes", None):
+                        self.nodes_list = [
+                            f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
+                            for nid, n in self.mt.nodes.items()
+                        ]
+                        self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
+                    else:
+                        self.log("No Meshtastic nodes yet.")
+                elif sel == 3:
+                    self.protocol = "MeshCore"
+                    save_settings(self.protocol, self.preset_idx)
+                    self.log("Switched to MeshCore")
+                else:
+                    self.run_in_thread(self.install_dependencies_wifi)
+                return
             sel = self.selected_idx % 8
             if sel == 0:
                 self.osk_mode = "name"
@@ -955,7 +987,7 @@ class BrickMeshApp:
         self.screen.blit(p_surf, (px_pill + 9, 24))
 
         # Left Sidebar Card
-        sb_border = ACCENT_COLOR if self.focus == "sidebar" else CARD_BORDER
+        sb_border = proto_col if self.focus == "sidebar" else CARD_BORDER
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
@@ -963,7 +995,7 @@ class BrickMeshApp:
         for idx, tname in enumerate(short_tabs):
             active = idx == self.tab_idx
             if active:
-                pygame.draw.rect(self.screen, ACCENT_COLOR, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
+                pygame.draw.rect(self.screen, proto_col, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
                 tcol = BG_COLOR
             else:
                 tcol = TEXT_COLOR
@@ -971,7 +1003,7 @@ class BrickMeshApp:
             sy += 42
 
         # Right Content Card
-        ct_border = ACCENT_COLOR if self.focus == "content" else CARD_BORDER
+        ct_border = proto_col if self.focus == "content" else CARD_BORDER
         pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, ct_border, (content_x, 68, content_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
 
@@ -1033,17 +1065,26 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (cx, y))
                 y += 28
         elif self.tab_idx == 4:
-            p = RADIO_PRESETS[self.preset_idx]
-            cfg_items = [
-                "Set Node Name...",
-                f"Radio Preset: {p[0]} ({p[1]} MHz)",
-                "Set Radio Manual (MHz,BW,SF,CR)...",
-                "Broadcast Advert Now",
-                "Save Settings to XIAO",
-                "Read XIAO Info",
-                f"Protocol: {self.protocol} (Press [A] to switch)",
-                "[Wi-Fi] Install Dependencies to lib/",
-            ]
+            if self.protocol == "Meshtastic":
+                cfg_items = [
+                    "Set Region: EU_868",
+                    "Set Modem: LONG_FAST",
+                    "Refresh Meshtastic Nodes",
+                    f"Protocol: {self.protocol} (Press [A] to switch)",
+                    "[Wi-Fi] Install Dependencies to lib/",
+                ]
+            else:
+                p = RADIO_PRESETS[self.preset_idx]
+                cfg_items = [
+                    "Set Node Name...",
+                    f"Radio Preset: {p[0]} ({p[1]} MHz)",
+                    "Set Radio Manual (MHz,BW,SF,CR)...",
+                    "Broadcast Advert Now",
+                    "Save Settings to XIAO",
+                    "Read XIAO Info",
+                    f"Protocol: {self.protocol} (Press [A] to switch)",
+                    "[Wi-Fi] Install Dependencies to lib/",
+                ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
                 prefix = "> " if idx == sel else "  "
