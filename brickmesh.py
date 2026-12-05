@@ -726,7 +726,7 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
-            sel = self.selected_idx % 7
+            sel = self.selected_idx % 8
             if sel == 0:
                 self.osk_mode = "name"
                 self.draft_text = "BrickMesh"
@@ -742,11 +742,20 @@ class BrickMeshApp:
                 self.run_in_thread(self.apply_config_action, 2)
             elif sel == 4:
                 if self.mc is None:
+                    self.log("Connect to XIAO first.")
+                else:
+                    p = RADIO_PRESETS[self.preset_idx]
+                    asyncio.run_coroutine_threadsafe(
+                        self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
+                    )
+                    self.log(f"Saved to XIAO: {p[0]} ({p[1]} MHz)")
+            elif sel == 5:
+                if self.mc is None:
                     self.log("Connect to XIAO first to read info.")
                 else:
                     info = self.mc.self_info or {}
                     self.log(f"XIAO: {info.get('name', 'Connected')} | {info.get('radio_freq', '--')} MHz")
-            elif sel == 5:
+            elif sel == 6:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
@@ -965,6 +974,7 @@ class BrickMeshApp:
                 f"Radio Preset: {p[0]} ({p[1]} MHz)",
                 "Set Radio Manual (MHz,BW,SF,CR)...",
                 "Broadcast Advert Now",
+                "Save Settings to XIAO",
                 "Read XIAO Info",
                 f"Protocol: {self.protocol} (Press [A] to switch)",
                 "[Wi-Fi] Install Dependencies to lib/",
