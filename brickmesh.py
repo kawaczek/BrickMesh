@@ -38,7 +38,7 @@ MUTED_COLOR = (140, 150, 170)
 WARN_COLOR = (240, 173, 78)
 ERR_COLOR = (229, 83, 83)
 
-TABS = ["Mesh Chat", "Flash XIAO", "Range Test", "Config", "Status"]
+TABS = ["Mesh Chat", "Nodes", "Flash XIAO", "Range Test", "Config", "Status"]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -144,6 +144,7 @@ class BrickMeshApp:
         self.ble_devices = []
         self.ble_pin = "123456"
         self.protocol = "MeshCore"  # "MeshCore" or "Meshtastic"
+        self.nodes_list = []
         self.rssi_history = []
         self.busy = False
         self.mc = None
@@ -238,6 +239,7 @@ class BrickMeshApp:
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
             except Exception:
                 pass
+            await self._refresh_nodes_async()
 
         asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=12)
 
@@ -488,6 +490,30 @@ class BrickMeshApp:
                 return
         self.log("Dependencies installed in lib/!")
 
+    async def _refresh_nodes_async(self):
+        """Fetch contacts/nodes from active MeshCore session."""
+        if self.mc is None:
+            return
+        try:
+            res = await self.mc.commands.get_contacts()
+            payload = getattr(res, "payload", res)
+            if isinstance(payload, dict):
+                self.nodes_list = [
+                    f"{v.get('adv_name', k[:8])} ({k[:8]})"
+                    for k, v in payload.items()
+                    if isinstance(v, dict)
+                ]
+            self.log(f"Nodes loaded: {len(self.nodes_list)}")
+        except Exception as exc:
+            self.log(f"Nodes fetch error: {exc}")
+
+    def refresh_nodes(self):
+        """Trigger async node list refresh."""
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+        asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=8)
+
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
         if self.mc is None:
@@ -557,16 +583,18 @@ class BrickMeshApp:
                 msg = QUICK_MESSAGES[idx - 2]
                 self.send_mesh_message(msg)
         elif self.tab_idx == 1:
+            self.run_in_thread(self.refresh_nodes)
+        elif self.tab_idx == 2:
             if self.selected_idx == 0:
                 self.run_in_thread(self.refresh_github_catalog)
             elif self.catalog:
                 item = self.catalog[(self.selected_idx - 1) % len(self.catalog)]
                 self.run_in_thread(self.download_and_flash, item)
-        elif self.tab_idx == 2:
-            self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 3:
-            self.run_in_thread(self.apply_config_action, self.selected_idx % 3)
+            self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
+            self.run_in_thread(self.apply_config_action, self.selected_idx % 3)
+        elif self.tab_idx == 5:
             if self.selected_idx % 2 == 0:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
@@ -682,6 +710,17 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (24, y))
                 y += 24
         elif self.tab_idx == 1:
+            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, ACCENT_COLOR), (24, y))
+            y += 34
+            self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (24, y))
+            y += 28
+            if not self.nodes_list:
+                self.screen.blit(self.font_sm.render("No nodes yet (Connect first).", True, MUTED_COLOR), (24, y))
+            else:
+                for node in self.nodes_list[:10]:
+                    self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (24, y))
+                    y += 24
+        elif self.tab_idx == 2:
             entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
                 f"{item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
                 for item in self.catalog
@@ -695,7 +734,7 @@ class BrickMeshApp:
             if sel > 0 and self.catalog:
                 desc = get_role_description(self.catalog[sel - 1]["name"])
                 self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (24, y + 12))
-        elif self.tab_idx == 2:
+        elif self.tab_idx == 3:
             self.screen.blit(
                 self.font_md.render("Press [A/Enter] to Ping & measure RSSI/SNR", True, ACCENT_COLOR),
                 (24, y),
@@ -704,7 +743,19 @@ class BrickMeshApp:
             for line in self.rssi_history:
                 self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (24, y))
                 y += 28
-        elif self.tab_idx == 3:
+        elif self.tab_idx == 4:
+            cfg_items = [
+                "Set Node Name: BrickMesh",
+                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
+                "Broadcast Advert Now",
+            ]
+            sel = self.selected_idx % len(cfg_items)
+            for idx, label in enumerate(cfg_items):
+                prefix = "> " if idx == sel else "  "
+                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                y += 32
+        elif self.tab_idx == 5:
             cfg_items = [
                 "Set Node Name: BrickMesh",
                 "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
