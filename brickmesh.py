@@ -1087,9 +1087,13 @@ class BrickMeshApp:
                 ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
-                prefix = "> " if idx == sel else "  "
-                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 26), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(label, True, color), (cx, y))
                 y += 28
             y += 8
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
