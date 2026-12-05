@@ -41,6 +41,12 @@ WARN_COLOR = (245, 180, 75)
 ERR_COLOR = (235, 87, 87)
 
 TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status"]
+RADIO_PRESETS = [
+    ("EU/UK Narrow", 869.618, 62.5, 8, 8),
+    ("EU/UK Wide", 869.525, 250.0, 11, 5),
+    ("US/CA/AU", 910.525, 62.5, 7, 5),
+    ("NZ", 917.375, 250.0, 11, 5),
+]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -150,6 +156,7 @@ class BrickMeshApp:
         self.rssi_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
+        self.preset_idx = 0
         self.busy = False
         self.mc = None
         self._loop = asyncio.new_event_loop()
@@ -702,18 +709,27 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
-            sel = self.selected_idx % 5
+            sel = self.selected_idx % 6
             if sel == 0:
                 self.osk_mode = "name"
                 self.draft_text = "BrickMesh"
                 self.osk_open = True
             elif sel == 1:
-                self.osk_mode = "radio"
-                self.draft_text = "869.618,62.5,8,8"
-                self.osk_open = True
+                self.preset_idx = (self.preset_idx + 1) % len(RADIO_PRESETS)
+                p = RADIO_PRESETS[self.preset_idx]
+                if self.mc is not None:
+                    asyncio.run_coroutine_threadsafe(
+                        self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
+                    )
+                self.log(f"Preset: {p[0]} ({p[1]} MHz)")
             elif sel == 2:
-                self.run_in_thread(self.apply_config_action, 2)
+                self.osk_mode = "radio"
+                p = RADIO_PRESETS[self.preset_idx]
+                self.draft_text = f"{p[1]},{p[2]},{p[3]},{p[4]}"
+                self.osk_open = True
             elif sel == 3:
+                self.run_in_thread(self.apply_config_action, 2)
+            elif sel == 4:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
