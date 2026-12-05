@@ -212,10 +212,48 @@ class BrickMeshApp:
             return
 
         async def _connect():
-            mc = await MeshCore.create_serial(port)
-            self.messages.append(f"[MeshCore USB] Connected to {port}")
-            self.log(f"Connected to MeshCore ({port})")
-            await mc.disconnect()
+            pty_master = None
+            usb_ser = None
+            target_port = port
+            if port.startswith("usb:"):
+                import pty
+                from usb_cdc_serial import UsbCdcSerial
+
+                usb_ser = UsbCdcSerial()
+                usb_ser.setDTR(True)
+                usb_ser.setRTS(False)
+                pty_master, pty_slave = pty.openpty()
+                target_port = os.ttyname(pty_slave)
+                stop_flag = [False]
+
+                def _pump_rx():
+                    while not stop_flag[0]:
+                        d = usb_ser.read(64)
+                        if d:
+                            os.write(pty_master, d)
+
+                def _pump_tx():
+                    while not stop_flag[0]:
+                        d = os.read(pty_master, 256)
+                        if d:
+                            usb_ser.write(d)
+
+                threading.Thread(target=_pump_rx, daemon=True).start()
+                threading.Thread(target=_pump_tx, daemon=True).start()
+
+            try:
+                mc = await MeshCore.create_serial(target_port)
+                name = mc.self_info.get("name", "MeshCore") if mc.self_info else "MeshCore"
+                self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
+                self.log(f"Connected to {name} ({port})")
+                await mc.disconnect()
+            finally:
+                if port.startswith("usb:"):
+                    stop_flag[0] = True
+                    if usb_ser:
+                        usb_ser.close()
+                    if pty_master is not None:
+                        os.close(pty_master)
 
         asyncio.run(_connect())
 
