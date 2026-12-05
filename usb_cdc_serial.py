@@ -69,6 +69,11 @@ class UsbCdcSerial:
 
         if self.ep_out is None or self.ep_in is None:
             raise RuntimeError("CDC Data Bulk endpoints not found")
+        try:
+            import struct
+            self.dev.ctrl_transfer(0x21, 0x20, 0, self.comm_intf, struct.pack("<IBBB", self.baudrate, 0, 0, 8), timeout=500)
+        except usb.core.USBError:
+            pass
         self.setDTR(True)
 
     def _send_control_line_state(self):
