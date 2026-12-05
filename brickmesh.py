@@ -736,12 +736,19 @@ class BrickMeshApp:
         self.log("Sending MeshCore advert/ping...")
 
         async def _ping():
-            await self.mc.commands.send_advert()
+            await self.mc.commands.send_advert(flood=True)
             self.last_advert_ts = time.monotonic()
-            self.rssi_history.append("Advert/Ping sent (Public Ch 0)")
+            self.rssi_history.append("Flood Advert sent (Public Ch 0)")
+            try:
+                st = await self.mc.commands.get_stats_packets()
+                sp = getattr(st, "payload", {})
+                if isinstance(sp, dict) and sp:
+                    self.rssi_history.append(f"Stats: RX={sp.get('recv', '?')} TX={sp.get('sent', '?')}")
+            except Exception:
+                pass
             if len(self.rssi_history) > 10:
-                self.rssi_history.pop(0)
-            self.log("Range advert sent.")
+                self.rssi_history = self.rssi_history[-10:]
+            self.log("Flood Advert + stats done.")
 
         asyncio.run_coroutine_threadsafe(_ping(), self._loop).result(timeout=15)
 
@@ -759,9 +766,9 @@ class BrickMeshApp:
                 await self.mc.commands.set_radio(869.618, 62.5, 8, 8)
                 self.log("Radio set: EU/PL 869.618 MHz (BW62.5 SF8 CR8)")
             elif idx == 2:
-                await self.mc.commands.send_advert()
+                await self.mc.commands.send_advert(flood=True)
                 self.last_advert_ts = time.monotonic()
-                self.log("Advert broadcast sent!")
+                self.log("Flood Advert broadcast sent!")
 
         asyncio.run_coroutine_threadsafe(_cfg(), self._loop).result(timeout=15)
 
@@ -879,7 +886,7 @@ class BrickMeshApp:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 5
+                sel = self.selected_idx % 6
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -908,6 +915,11 @@ class BrickMeshApp:
                     else:
                         self.log("No Meshtastic nodes yet.")
                 elif sel == 3:
+                    if self.mt is None:
+                        self.log("Connect to Meshtastic first.")
+                    else:
+                        self.run_in_thread(lambda: (self.mt.localNode.reboot(), self.log("Rebooting XIAO...")))
+                elif sel == 4:
                     self.protocol = "MeshCore"
                     self.selected_idx = 0
                     save_settings(self.protocol, self.preset_idx)
@@ -915,7 +927,7 @@ class BrickMeshApp:
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
                 return
-            sel = self.selected_idx % 8
+            sel = self.selected_idx % 9
             if sel == 0:
                 self.osk_mode = "name"
                 self.draft_text = "BrickMesh"
@@ -950,6 +962,15 @@ class BrickMeshApp:
                         asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=6)
                     self.run_in_thread(_read_info)
             elif sel == 6:
+                if self.mc is None:
+                    self.log("Connect to XIAO first.")
+                else:
+                    def _reboot():
+                        asyncio.run_coroutine_threadsafe(self.mc.commands.reboot(), self._loop).result(timeout=5)
+                        self.mc = None
+                        self.log("Rebooting XIAO...")
+                    self.run_in_thread(_reboot)
+            elif sel == 7:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.selected_idx = 0
                 save_settings(self.protocol, self.preset_idx)
@@ -1206,6 +1227,7 @@ class BrickMeshApp:
                     "Set Region: EU_868",
                     "Set Modem: LONG_FAST",
                     "Refresh Meshtastic Nodes",
+                    "Reboot XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
                     "[Wi-Fi] Install Dependencies to lib/",
                 ]
@@ -1218,6 +1240,7 @@ class BrickMeshApp:
                     "Broadcast Advert Now",
                     "Save Settings to XIAO",
                     "Read XIAO Info",
+                    "Reboot XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
                     "[Wi-Fi] Install Dependencies to lib/",
                 ]
