@@ -160,6 +160,7 @@ class BrickMeshApp:
         self.preset_idx = 0
         self.busy = False
         self.mc = None
+        self.mt = None
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
 
@@ -221,13 +222,23 @@ class BrickMeshApp:
             self.log(f"Connecting to Meshtastic on {port}...")
             try:
                 import meshtastic.serial_interface
-            except ImportError:
-                self.log("meshtastic package not installed (pip install meshtastic).")
+            except ImportError as exc:
+                self.log(f"Meshtastic ImportError: {exc}")
                 return
-            iface = meshtastic.serial_interface.SerialInterface(devPath=port)
+            if port.startswith("usb:"):
+                import serial
+                from usb_cdc_serial import UsbCdcSerial
+
+                orig_serial = serial.Serial
+                serial.Serial = lambda *a, **kw: UsbCdcSerial()
+                try:
+                    self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
+                finally:
+                    serial.Serial = orig_serial
+            else:
+                self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
             self.messages.append(f"[Meshtastic USB] Connected to {port}")
             self.log(f"Connected to Meshtastic ({port})")
-            iface.close()
             return
 
         self.log(f"Connecting to MeshCore on {port}...")
@@ -317,10 +328,17 @@ class BrickMeshApp:
         asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
 
     def send_mesh_message(self, text):
-        """Send a message via active MeshCore session."""
+        """Send a message via active MeshCore or Meshtastic session."""
         if not text.strip():
             return
         self.messages.append(f"[Me] {text}")
+        if self.protocol == "Meshtastic":
+            if self.mt is None:
+                self.log("Not connected to Meshtastic! Press Connect first.")
+                return
+            self.mt.sendText(text)
+            self.log(f"Sent (Meshtastic): {text}")
+            return
         if self.mc is None:
             self.log("Not connected! Press Connect first.")
             return
