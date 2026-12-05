@@ -174,3 +174,57 @@ class UsbCdcSerial:
             usb.util.dispose_resources(self.dev)
         except Exception:
             pass
+
+
+class UsbMeshCoreConnection:
+    """Direct asyncio connection for MeshCore using UsbCdcSerial (no PTY)."""
+
+    def __init__(self):
+        self.ser = UsbCdcSerial()
+        self.ser.setDTR(True)
+        self.ser.setRTS(False)
+        self.rx_cb = None
+        self._task = None
+
+    def set_reader(self, cb):
+        self.rx_cb = cb
+
+    def set_disconnect_callback(self, cb):
+        pass
+
+    async def connect(self):
+        import asyncio
+
+        self._task = asyncio.create_task(self._read_loop())
+        return True
+
+    async def _read_loop(self):
+        import asyncio
+        import struct
+
+        buf = bytearray()
+        while True:
+            d = await asyncio.to_thread(self.ser.read, 64)
+            if d:
+                buf.extend(d)
+                while len(buf) >= 3 and buf[0] == 0x3E:
+                    ln = struct.unpack_from("<H", buf, 1)[0]
+                    if len(buf) < 3 + ln:
+                        break
+                    frame = bytes(buf[3 : 3 + ln])
+                    del buf[: 3 + ln]
+                    if self.rx_cb:
+                        await self.rx_cb(frame)
+            await asyncio.sleep(0.01)
+
+    async def send(self, data):
+        import asyncio
+        import struct
+
+        hdr = b"<" + struct.pack("<H", len(data))
+        await asyncio.to_thread(self.ser.write, hdr + data)
+
+    async def disconnect(self):
+        if self._task:
+            self._task.cancel()
+        self.ser.close()
