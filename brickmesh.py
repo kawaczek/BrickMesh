@@ -207,8 +207,8 @@ class BrickMeshApp:
         self.log(f"Connecting to MeshCore on {port}...")
         try:
             from meshcore import MeshCore
-        except ImportError:
-            self.log("meshcore package not installed (pip install meshcore).")
+        except ImportError as exc:
+            self.log(f"MeshCore ImportError: {exc}")
             return
 
         async def _connect():
@@ -412,20 +412,36 @@ class BrickMeshApp:
         """Download pure-Python wheel dependencies from PyPI into lib/ without pip."""
         lib_dir = os.path.join(APP_DIR, "lib")
         os.makedirs(lib_dir, exist_ok=True)
-        pkgs = ["pyserial", "pyusb", "esptool", "meshcore", "bleak", "meshtastic"]
+        pkgs = [
+            "pyserial",
+            "pyserial-asyncio",
+            "pyusb",
+            "esptool",
+            "pycryptodome",
+            "dbus-fast",
+            "bleak",
+            "meshcore",
+            "meshtastic",
+        ]
         for pkg in pkgs:
             self.log(f"Installing {pkg} from PyPI...")
             try:
                 with urllib.request.urlopen(f"https://pypi.org/pypi/{pkg}/json", timeout=10) as r:
                     data = json.loads(r.read().decode("utf-8"))
                 whl_url = ""
-                for f in data.get("urls", []):
-                    fn = f.get("filename", "")
-                    if fn.endswith("none-any.whl"):
+                urls = data.get("urls", [])
+                for f in urls:
+                    if f.get("filename", "").endswith("none-any.whl"):
                         whl_url = f.get("url", "")
                         break
                 if not whl_url:
-                    for f in data.get("urls", []):
+                    for f in urls:
+                        fn = f.get("filename", "")
+                        if fn.endswith(".whl") and "aarch64" in fn and ("cp312" in fn or "abi3" in fn):
+                            whl_url = f.get("url", "")
+                            break
+                if not whl_url:
+                    for f in urls:
                         if f.get("filename", "").endswith(".whl"):
                             whl_url = f.get("url", "")
                             break
