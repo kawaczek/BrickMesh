@@ -417,11 +417,15 @@ class BrickMeshApp:
                     data = json.loads(r.read().decode("utf-8"))
                 whl_url = ""
                 for f in data.get("urls", []):
-                    if f.get("filename", "").endswith("none-any.whl"):
+                    fn = f.get("filename", "")
+                    if fn.endswith("none-any.whl"):
                         whl_url = f.get("url", "")
                         break
-                if not whl_url and data.get("urls"):
-                    whl_url = data["urls"][0].get("url", "")
+                if not whl_url:
+                    for f in data.get("urls", []):
+                        if f.get("filename", "").endswith(".whl"):
+                            whl_url = f.get("url", "")
+                            break
                 if not whl_url:
                     self.log(f"No wheel found for {pkg}")
                     continue
