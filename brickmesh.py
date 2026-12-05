@@ -41,7 +41,7 @@ MUTED_COLOR = (142, 154, 178)
 WARN_COLOR = (245, 180, 75)
 ERR_COLOR = (235, 87, 87)
 
-TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status"]
+TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status", "Console"]
 RADIO_PRESETS = [
     ("EU/UK Narrow", 869.618, 62.5, 8, 8),
     ("EU/UK Wide", 869.525, 250.0, 11, 5),
@@ -1021,7 +1021,7 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
-        short_tabs = ["Chat", "Nodes", "Flash", "Range", "Settings"]
+        short_tabs = ["Chat", "Nodes", "Flash", "Range", "Settings", "Console"]
         for idx, tname in enumerate(short_tabs):
             active = idx == self.tab_idx
             if active:
@@ -1151,6 +1151,12 @@ class BrickMeshApp:
             y += 24
             for log_line in self.logs[-5:]:
                 self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
+                y += 22
+        elif self.tab_idx == 5:
+            self.screen.blit(self.font_md.render("Live Console (XIAO & App Logs)", True, proto_col), (cx, y))
+            y += 32
+            for log_line in self.logs[-14:]:
+                self.screen.blit(self.font_sm.render(log_line[:68], True, TEXT_COLOR), (cx, y))
                 y += 22
         elif self.tab_idx == 4:
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
