@@ -48,7 +48,10 @@ class UsbCdcSerial:
                     except usb.core.USBError:
                         pass
 
-        self.dev.set_configuration()
+        try:
+            self.dev.set_configuration()
+        except usb.core.USBError:
+            pass
         cfg = self.dev.get_active_configuration()
 
         self.ep_out = None
