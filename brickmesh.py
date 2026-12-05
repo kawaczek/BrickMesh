@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import urllib.request
 import zipfile
@@ -147,6 +148,8 @@ class BrickMeshApp:
         self.protocol = "MeshCore"  # "MeshCore" or "Meshtastic"
         self.nodes_list = []
         self.rssi_history = []
+        self.last_advert_ts = None
+        self.last_rx_ts = None
         self.busy = False
         self.mc = None
         self._loop = asyncio.new_event_loop()
@@ -240,12 +243,18 @@ class BrickMeshApp:
             self.log(f"Connected to {name} ({port})")
 
             def _on_rx(event):
+                self.last_rx_ts = time.monotonic()
                 txt = getattr(event, "payload", {}).get("text", str(event))
                 self.messages.append(f"[RX] {txt}")
+
+            def _on_adv(event):
+                self.last_rx_ts = time.monotonic()
+                self.last_advert_ts = time.monotonic()
 
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
+                mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
             except Exception:
                 pass
             await self._refresh_nodes_async()
@@ -588,6 +597,7 @@ class BrickMeshApp:
 
         async def _ping():
             await self.mc.commands.send_advert()
+            self.last_advert_ts = time.monotonic()
             self.rssi_history.append("Advert/Ping sent (Public Ch 0)")
             if len(self.rssi_history) > 10:
                 self.rssi_history.pop(0)
@@ -610,6 +620,7 @@ class BrickMeshApp:
                 self.log("Radio set: EU/PL 869.618 MHz (BW62.5 SF8 CR8)")
             elif idx == 2:
                 await self.mc.commands.send_advert()
+                self.last_advert_ts = time.monotonic()
                 self.log("Advert broadcast sent!")
 
         asyncio.run_coroutine_threadsafe(_cfg(), self._loop).result(timeout=15)
@@ -904,8 +915,10 @@ class BrickMeshApp:
                 my += 36
 
         pygame.draw.rect(self.screen, PANEL_COLOR, (0, h - 68, w, 68))
+        adv_s = f"{int(time.monotonic() - self.last_advert_ts)}s" if self.last_advert_ts else "--"
+        rx_s = f"{int(time.monotonic() - self.last_rx_ts)}s" if self.last_rx_ts else "--"
         hints_surf = self.font_sm.render(
-            "[Menu] Tabs  [U/D] Select  [A] OK  [Select+Start] Exit", True, MUTED_COLOR
+            f"[Menu] Tabs  [A] OK  [Sel+Start] Exit  |  Adv:{adv_s} RX:{rx_s}", True, MUTED_COLOR
         )
         self.screen.blit(hints_surf, (20, h - 62))
         status_surf = self.font_sm.render(
