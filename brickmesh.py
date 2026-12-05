@@ -499,6 +499,12 @@ class BrickMeshApp:
                 def write(self, s):
                     self.orig.write(s)
                     self.orig.flush()
+                    if "Connecting..." in s or s == ".":
+                        if self.app_ref.flash_popup is not None:
+                            self.app_ref.flash_popup["status"] = "Connecting... Hold BOOT + RESET on XIAO!"
+                    elif "Erasing" in s:
+                        if self.app_ref.flash_popup is not None:
+                            self.app_ref.flash_popup["status"] = "Erasing flash..."
                     m = re.search(r"(\d+\.\d+)%", s)
                     if m:
                         pct = float(m.group(1))
