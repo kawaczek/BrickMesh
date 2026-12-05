@@ -399,21 +399,48 @@ class BrickMeshApp:
 
         ports = detect_serial_ports()
         if not ports:
-            self.log("XIAO not found! Hold BOOT button & plug USB-C.")
+            self.log("Waiting for XIAO USB (Hold BOOT + RESET)...")
+            for _ in range(30):
+                time.sleep(0.5)
+                ports = detect_serial_ports()
+                if ports:
+                    break
+        if not ports:
+            self.log("XIAO not found! Hold BOOT + RESET and retry.")
             return
 
         port = ports[0]
         offset = item.get("offset", "0x0")
         self.log(f"Flashing {filename} to {port} @ {offset}...")
         if port.startswith("usb:"):
+            import io
+            import re
             import serial
             import esptool
             from usb_cdc_serial import UsbCdcSerial
 
+            class _ProgressCapture(io.TextIOBase):
+                def __init__(self, app_ref, orig):
+                    self.app_ref = app_ref
+                    self.orig = orig
+
+                def write(self, s):
+                    self.orig.write(s)
+                    self.orig.flush()
+                    m = re.search(r"(\d+\.\d+%)", s)
+                    if m:
+                        self.app_ref.status_line = f"Flashing {filename}: {m.group(1)}"
+                    return len(s)
+
+                def flush(self):
+                    self.orig.flush()
+
             orig_serial = serial.Serial
             orig_for_url = serial.serial_for_url
+            orig_stdout = sys.stdout
             serial.Serial = lambda *a, **kw: UsbCdcSerial()
             serial.serial_for_url = lambda *a, **kw: UsbCdcSerial()
+            sys.stdout = _ProgressCapture(self, orig_stdout)
             try:
                 esptool.main(
                     [
@@ -430,13 +457,14 @@ class BrickMeshApp:
                         local_path,
                     ]
                 )
-                self.log(f"Flash OK: {item['name']}")
+                self.log(f"Flash OK: {item['name']} (100%)")
             except SystemExit as exc:
                 if exc.code == 0:
-                    self.log(f"Flash OK: {item['name']}")
+                    self.log(f"Flash OK: {item['name']} (100%)")
                 else:
                     self.log("Flash failed! Hold BOOT + Reset and retry.")
             finally:
+                sys.stdout = orig_stdout
                 serial.Serial = orig_serial
                 serial.serial_for_url = orig_for_url
             return
