@@ -418,6 +418,7 @@ class BrickMeshApp:
             "pyusb",
             "esptool",
             "pycryptodome",
+            "cayennelpp",
             "dbus-fast",
             "bleak",
             "meshcore",
