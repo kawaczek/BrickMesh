@@ -1235,8 +1235,23 @@ class BrickMeshApp:
             if fill_w > 0:
                 pygame.draw.rect(self.screen, ACCENT_COLOR, (px + 20, py + 104, fill_w, 24), border_radius=4)
         if self.status_popup:
-            self.status_popup = False
-            return
+            pw, ph = 520, 230
+            px, py = (w - pw) // 2, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, proto_col, (px, py, pw, ph), 2, border_radius=10)
+            self.screen.blit(self.font_md.render("XIAO Device Status ([A/B] Close)", True, proto_col), (px + 20, py + 14))
+            st = self.xiao_status
+            lines = [
+                f"Name:   {st['name']}",
+                f"Radio:  {st['freq']} | BW {st['bw']} | SF {st['sf']} | CR {st['cr']}",
+                f"TX Pwr: {st['tx']}",
+                f"Key:    {st['key']}",
+                f"USB:    {', '.join(self.serial_ports) or 'None'} | Nodes: {len(self.nodes_list)}",
+            ]
+            sy = py + 56
+            for ln in lines:
+                self.screen.blit(self.font_sm.render(ln, True, TEXT_COLOR), (px + 20, sy))
+                sy += 30
         if self.preset_popup:
             pw, ph = 520, len(RADIO_PRESETS) * 40 + 60
             px, py = (w - pw) // 2, (h - ph) // 2
