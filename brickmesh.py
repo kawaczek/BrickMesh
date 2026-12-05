@@ -171,6 +171,7 @@ class BrickMeshApp:
         self.draft_text = ""
         self.menu_open = False
         self.menu_idx = 0
+        self.preset_popup = False
         self.flash_popup = None
 
         os.makedirs(FIRMWARE_DIR, exist_ok=True)
@@ -671,6 +672,15 @@ class BrickMeshApp:
 
     def handle_action(self):
         """Handle A / Enter button press."""
+        if self.preset_popup:
+            p = RADIO_PRESETS[self.preset_idx]
+            if self.mc is not None:
+                asyncio.run_coroutine_threadsafe(
+                    self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
+                )
+            self.log(f"Preset: {p[0]} ({p[1]} MHz)")
+            self.preset_popup = False
+            return
         if self.flash_popup is not None:
             if self.flash_popup.get("done"):
                 self.flash_popup = None
@@ -721,13 +731,7 @@ class BrickMeshApp:
                 self.draft_text = "BrickMesh"
                 self.osk_open = True
             elif sel == 1:
-                self.preset_idx = (self.preset_idx + 1) % len(RADIO_PRESETS)
-                p = RADIO_PRESETS[self.preset_idx]
-                if self.mc is not None:
-                    asyncio.run_coroutine_threadsafe(
-                        self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
-                    )
-                self.log(f"Preset: {p[0]} ({p[1]} MHz)")
+                self.preset_popup = True
             elif sel == 2:
                 self.osk_mode = "radio"
                 p = RADIO_PRESETS[self.preset_idx]
@@ -750,6 +754,10 @@ class BrickMeshApp:
 
     def handle_nav(self, dx, dy):
         """Handle D-pad / arrow navigation."""
+        if self.preset_popup:
+            if dy != 0:
+                self.preset_idx = (self.preset_idx + dy) % len(RADIO_PRESETS)
+            return
         if self.menu_open:
             if dy != 0:
                 self.menu_idx = (self.menu_idx + dy) % len(TABS)
@@ -1002,6 +1010,20 @@ class BrickMeshApp:
             fill_w = int(bar_w * max(0.0, min(100.0, self.flash_popup["pct"])) / 100.0)
             if fill_w > 0:
                 pygame.draw.rect(self.screen, ACCENT_COLOR, (px + 20, py + 104, fill_w, 24), border_radius=4)
+        if self.preset_popup:
+            pw, ph = 520, len(RADIO_PRESETS) * 40 + 60
+            px, py = (w - pw) // 2, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, ACCENT_COLOR, (px, py, pw, ph), 2, border_radius=10)
+            self.screen.blit(self.font_md.render("Select Radio Preset ([A] Apply)", True, ACCENT_COLOR), (px + 20, py + 14))
+            ry = py + 54
+            for idx, p in enumerate(RADIO_PRESETS):
+                sel = idx == self.preset_idx
+                col = ACCENT_COLOR if sel else TEXT_COLOR
+                pref = "> " if sel else "  "
+                txt = f"{pref}{p[0]}: {p[1]} MHz (BW{p[2]} SF{p[3]} CR{p[4]})"
+                self.screen.blit(self.font_sm.render(txt, True, col), (px + 20, ry))
+                ry += 38
         if self.menu_open:
             menu_rect = pygame.Rect(40, 70, 340, len(TABS) * 38 + 30)
             pygame.draw.rect(self.screen, PANEL_COLOR, menu_rect, border_radius=8)
