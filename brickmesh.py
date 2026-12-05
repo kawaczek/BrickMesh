@@ -565,18 +565,6 @@ class BrickMeshApp:
         elif self.tab_idx == 2:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 3:
-            cfg_items = [
-                "Set Node Name: BrickMesh",
-                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
-                "Broadcast Advert Now",
-            ]
-            sel = self.selected_idx % len(cfg_items)
-            for idx, label in enumerate(cfg_items):
-                prefix = "> " if idx == sel else "  "
-                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
-                y += 32
-        elif self.tab_idx == 4:
             self.run_in_thread(self.apply_config_action, self.selected_idx % 3)
         elif self.tab_idx == 4:
             if self.selected_idx % 2 == 0:
