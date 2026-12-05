@@ -529,6 +529,7 @@ class BrickMeshApp:
                         "--before",
                         "no-reset",
                         "write-flash",
+                        "--erase-all",
                         offset,
                         local_path,
                     ]
