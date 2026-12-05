@@ -285,24 +285,6 @@ class BrickMeshApp:
 
                 def _raw(direction, payload):
                     self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
-                    if direction == "RX" and len(payload) >= 56 and payload[0] == 0x05:
-                        import struct
-                        tx = payload[2]
-                        freq = struct.unpack_from("<I", payload, 46)[0] / 1000.0
-                        bw = struct.unpack_from("<I", payload, 50)[0] / 1000.0
-                        sf, cr = payload[54], payload[55]
-                        name = payload[56:].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-                        key_hex = payload[4:12].hex() + "..."
-                        self.xiao_status = {
-                            "name": name or "Unnamed",
-                            "freq": f"{freq:.3f} MHz",
-                            "bw": f"{bw}",
-                            "sf": f"{sf}",
-                            "cr": f"{cr}",
-                            "tx": f"{tx} dBm",
-                            "key": key_hex,
-                        }
-                        self.log(f"SELF: {name} | {freq:.3f}MHz BW{bw} SF{sf} CR{cr} TX{tx}dBm")
 
                 mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
@@ -310,7 +292,18 @@ class BrickMeshApp:
             else:
                 mc = await MeshCore.create_serial(port)
             self.mc = mc
-            name = mc.self_info.get("name", "MeshCore") if mc.self_info else "MeshCore"
+            info = mc.self_info or {}
+            if info:
+                self.xiao_status = {
+                    "name": str(info.get("name", "Unnamed")),
+                    "freq": f"{info.get('radio_freq', '--')} MHz",
+                    "bw": str(info.get("radio_bw", "--")),
+                    "sf": str(info.get("radio_sf", "--")),
+                    "cr": str(info.get("radio_cr", "--")),
+                    "tx": f"{info.get('tx_power', '--')} dBm",
+                    "key": str(info.get("public_key", "--"))[:16] + "...",
+                }
+            name = info.get("name", "MeshCore")
             self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
             self.log(f"Connected to {name} ({port})")
 
