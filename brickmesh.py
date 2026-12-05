@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 import urllib.request
 import zipfile
 
@@ -155,7 +156,8 @@ class BrickMeshApp:
         os.makedirs(FIRMWARE_DIR, exist_ok=True)
 
     def log(self, text):
-        """Append a line to the internal log buffer."""
+        """Append a line to the internal log buffer and flush to stdout/log file."""
+        print(f"[BrickMesh] {text}", flush=True)
         self.logs.append(text)
         if len(self.logs) > 50:
             self.logs.pop(0)
@@ -172,6 +174,7 @@ class BrickMeshApp:
             try:
                 target(*args)
             except Exception as exc:
+                traceback.print_exc()
                 self.log(f"Error: {exc}")
             finally:
                 self.busy = False
