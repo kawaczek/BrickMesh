@@ -38,7 +38,7 @@ MUTED_COLOR = (140, 150, 170)
 WARN_COLOR = (240, 173, 78)
 ERR_COLOR = (229, 83, 83)
 
-TABS = ["Mesh Chat", "Nodes", "Flash XIAO", "Range Test", "Config", "Status"]
+TABS = ["Chat", "Nodes", "Flash", "Range", "Config", "Status"]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -187,6 +187,9 @@ class BrickMeshApp:
 
     def connect_usb_meshcore(self):
         """Connect to MeshCore or Meshtastic over USB serial."""
+        if self.mc is not None:
+            self.log("Already connected to MeshCore!")
+            return
         ports = detect_serial_ports()
         self.serial_ports = ports
         if not ports:
@@ -683,18 +686,18 @@ class BrickMeshApp:
         self.screen.fill(BG_COLOR)
 
         title = self.font_lg.render("BrickMesh", True, ACCENT_COLOR)
-        self.screen.blit(title, (24, 18))
+        self.screen.blit(title, (20, 12))
 
-        x_off = 220
+        x_off = 20
         for idx, name in enumerate(TABS):
             color = ACCENT_COLOR if idx == self.tab_idx else MUTED_COLOR
-            surf = self.font_md.render(f"[{name}]", True, color)
-            self.screen.blit(surf, (x_off, 22))
-            x_off += surf.get_width() + 16
+            surf = self.font_sm.render(f"[{name}]", True, color)
+            self.screen.blit(surf, (x_off, 50))
+            x_off += surf.get_width() + 10
 
-        pygame.draw.line(self.screen, PANEL_COLOR, (20, 64), (w - 20, 64), 2)
+        pygame.draw.line(self.screen, PANEL_COLOR, (20, 76), (w - 20, 76), 2)
 
-        y = 84
+        y = 90
         if self.tab_idx == 0:
             actions = ["Connect (USB / BLE Scan)", "Open Keyboard..."] + [
                 f"Send: {m}" for m in QUICK_MESSAGES
@@ -813,6 +816,11 @@ class BrickMeshApp:
                         self.log(f"USB: {', '.join(new_ports) or 'Disconnected'}")
             self.draw()
             clock.tick(30)
+        if self.mc is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=2)
+            except Exception:
+                pass
         pygame.quit()
 
 
