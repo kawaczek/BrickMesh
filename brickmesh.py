@@ -281,7 +281,10 @@ class BrickMeshApp:
             if port.startswith("usb:"):
                 from usb_cdc_serial import UsbMeshCoreConnection
 
-                mc = MeshCore(UsbMeshCoreConnection())
+                def _raw(direction, payload):
+                    self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
+
+                mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
                 await mc.commands.send_appstart()
             else:

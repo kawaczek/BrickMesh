@@ -180,11 +180,12 @@ class UsbCdcSerial:
 class UsbMeshCoreConnection:
     """Direct asyncio connection for MeshCore using UsbCdcSerial (no PTY)."""
 
-    def __init__(self):
+    def __init__(self, raw_cb=None):
         self.ser = UsbCdcSerial()
         self.ser.setDTR(True)
         self.ser.setRTS(False)
         self.rx_cb = None
+        self.raw_cb = raw_cb
         self._task = None
 
     def set_reader(self, cb):
@@ -214,6 +215,8 @@ class UsbMeshCoreConnection:
                         break
                     frame = bytes(buf[3 : 3 + ln])
                     del buf[: 3 + ln]
+                    if self.raw_cb:
+                        self.raw_cb("RX", frame)
                     if self.rx_cb:
                         await self.rx_cb(frame)
             await asyncio.sleep(0.01)
@@ -222,6 +225,8 @@ class UsbMeshCoreConnection:
         import asyncio
         import struct
 
+        if self.raw_cb:
+            self.raw_cb("TX", data)
         hdr = b"<" + struct.pack("<H", len(data))
         await asyncio.to_thread(self.ser.write, hdr + data)
 
