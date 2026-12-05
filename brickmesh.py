@@ -30,13 +30,14 @@ ROLE_DESCRIPTIONS = {
     "room_server": "Local chat server (stores and forwards messages).",
 }
 
-BG_COLOR = (18, 20, 28)
-PANEL_COLOR = (28, 32, 44)
+BG_COLOR = (16, 20, 28)
+PANEL_COLOR = (26, 32, 46)
+CARD_BORDER = (46, 56, 78)
 ACCENT_COLOR = (72, 199, 142)
-TEXT_COLOR = (235, 240, 248)
-MUTED_COLOR = (140, 150, 170)
-WARN_COLOR = (240, 173, 78)
-ERR_COLOR = (229, 83, 83)
+TEXT_COLOR = (238, 242, 250)
+MUTED_COLOR = (142, 154, 178)
+WARN_COLOR = (245, 180, 75)
+ERR_COLOR = (235, 87, 87)
 
 TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status"]
 QUICK_MESSAGES = [
@@ -764,21 +765,24 @@ class BrickMeshApp:
         w, h = self.screen.get_size()
         self.screen.fill(BG_COLOR)
 
+        # Modern Header Card
+        pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 52), border_radius=10)
+        pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 52), 1, border_radius=10)
         title = self.font_lg.render(f"BrickMesh  |  {TABS[self.tab_idx]}", True, ACCENT_COLOR)
-        self.screen.blit(title, (20, 16))
+        self.screen.blit(title, (28, 20))
 
         if self.busy:
-            badge_txt, badge_col = "[BUSY...]", WARN_COLOR
+            badge_txt, badge_col = "BUSY...", WARN_COLOR
         elif self.mc is not None:
-            badge_txt, badge_col = "[CONNECTED]", ACCENT_COLOR
+            badge_txt, badge_col = "CONNECTED", ACCENT_COLOR
         else:
-            badge_txt, badge_col = "[OFFLINE]", ERR_COLOR
-        badge = self.font_sm.render(badge_txt, True, badge_col)
-        self.screen.blit(badge, (w - badge.get_width() - 20, 22))
+            badge_txt, badge_col = "OFFLINE", ERR_COLOR
+        badge = self.font_sm.render(badge_txt, True, BG_COLOR)
+        bw = badge.get_width() + 18
+        pygame.draw.rect(self.screen, badge_col, (w - bw - 26, 22, bw, 28), border_radius=14)
+        self.screen.blit(badge, (w - bw - 17, 26))
 
-        pygame.draw.line(self.screen, PANEL_COLOR, (20, 56), (w - 20, 56), 2)
-
-        y = 74
+        y = 78
         if self.tab_idx == 0:
             actions = (
                 ["Connect (USB / BLE Scan)", "Open Keyboard..."]
