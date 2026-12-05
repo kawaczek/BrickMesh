@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import zipfile
 
 try:
     import pygame
@@ -363,6 +364,36 @@ class BrickMeshApp:
         else:
             self.log("Flash failed! Hold BOOT + Reset and retry.")
 
+    def install_dependencies_wifi(self):
+        """Download pure-Python wheel dependencies from PyPI into lib/ without pip."""
+        lib_dir = os.path.join(APP_DIR, "lib")
+        os.makedirs(lib_dir, exist_ok=True)
+        pkgs = ["pyserial", "pyusb", "esptool", "meshcore", "bleak"]
+        for pkg in pkgs:
+            self.log(f"Installing {pkg} from PyPI...")
+            try:
+                with urllib.request.urlopen(f"https://pypi.org/pypi/{pkg}/json", timeout=10) as r:
+                    data = json.loads(r.read().decode("utf-8"))
+                whl_url = ""
+                for f in data.get("urls", []):
+                    if f.get("filename", "").endswith("none-any.whl"):
+                        whl_url = f.get("url", "")
+                        break
+                if not whl_url and data.get("urls"):
+                    whl_url = data["urls"][0].get("url", "")
+                if not whl_url:
+                    self.log(f"No wheel found for {pkg}")
+                    continue
+                tmp_whl = os.path.join(lib_dir, f"{pkg}.whl")
+                urllib.request.urlretrieve(whl_url, tmp_whl)
+                with zipfile.ZipFile(tmp_whl, "r") as zf:
+                    zf.extractall(lib_dir)
+                os.remove(tmp_whl)
+            except Exception as exc:
+                self.log(f"Install {pkg} error: {exc}")
+                return
+        self.log("Dependencies installed in lib/!")
+
     def run_range_ping(self):
         """Record a simulated or live RSSI/SNR sample."""
         self.log("Sending range ping...")
@@ -413,9 +444,12 @@ class BrickMeshApp:
         elif self.tab_idx == 2:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 3:
-            self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
-            self.serial_ports = detect_serial_ports()
-            self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
+            if self.selected_idx % 2 == 0:
+                self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
+                self.serial_ports = detect_serial_ports()
+                self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
+            else:
+                self.run_in_thread(self.install_dependencies_wifi)
 
     def handle_nav(self, dx, dy):
         """Handle D-pad / arrow navigation."""
@@ -549,7 +583,12 @@ class BrickMeshApp:
                 y += 28
         elif self.tab_idx == 3:
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
-            self.screen.blit(self.font_md.render(f"Protocol: {self.protocol}  (Press [A] to switch)", True, ACCENT_COLOR), (24, y))
+            sel = self.selected_idx % 2
+            c0 = ACCENT_COLOR if sel == 0 else TEXT_COLOR
+            c1 = ACCENT_COLOR if sel == 1 else TEXT_COLOR
+            self.screen.blit(self.font_md.render(f"{'> ' if sel == 0 else '  '}Protocol: {self.protocol} (Press [A] to switch)", True, c0), (24, y))
+            y += 32
+            self.screen.blit(self.font_md.render(f"{'> ' if sel == 1 else '  '}[Wi-Fi] Install Dependencies to lib/", True, c1), (24, y))
             y += 32
             self.screen.blit(self.font_md.render(f"USB Serial: {ports_txt}", True, TEXT_COLOR), (24, y))
             y += 36
