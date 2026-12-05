@@ -517,7 +517,7 @@ class BrickMeshApp:
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
-        asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=8)
+        asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
@@ -533,7 +533,7 @@ class BrickMeshApp:
                 self.rssi_history.pop(0)
             self.log("Range advert sent.")
 
-        asyncio.run_coroutine_threadsafe(_ping(), self._loop).result(timeout=8)
+        asyncio.run_coroutine_threadsafe(_ping(), self._loop).result(timeout=15)
 
     def apply_config_action(self, idx):
         """Apply radio/node config action on connected MeshCore."""
@@ -552,7 +552,7 @@ class BrickMeshApp:
                 await self.mc.commands.send_advert()
                 self.log("Advert broadcast sent!")
 
-        asyncio.run_coroutine_threadsafe(_cfg(), self._loop).result(timeout=8)
+        asyncio.run_coroutine_threadsafe(_cfg(), self._loop).result(timeout=15)
 
     def handle_osk_action(self):
         """Handle A/Enter press inside the on-screen keyboard."""
