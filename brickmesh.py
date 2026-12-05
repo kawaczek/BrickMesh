@@ -260,6 +260,12 @@ class BrickMeshApp:
                 self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
             self.messages.append(f"[Meshtastic USB] Connected to {port}")
             self.log(f"Connected to Meshtastic ({port})")
+            if getattr(self.mt, "nodes", None):
+                self.nodes_list = [
+                    f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
+                    for nid, n in self.mt.nodes.items()
+                ]
+                self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
             return
 
         self.log(f"Connecting to MeshCore on {port}...")
@@ -931,7 +937,7 @@ class BrickMeshApp:
 
         if self.busy:
             badge_txt, badge_col = "BUSY...", WARN_COLOR
-        elif self.mc is not None:
+        elif self.mc is not None or self.mt is not None:
             badge_txt, badge_col = "CONNECTED", ACCENT_COLOR
         else:
             badge_txt, badge_col = "OFFLINE", ERR_COLOR
