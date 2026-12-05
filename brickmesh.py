@@ -200,6 +200,8 @@ class BrickMeshApp:
             except Exception as exc:
                 traceback.print_exc()
                 self.log(f"Error: {exc}")
+                if self.flash_popup is not None:
+                    self.flash_popup["done"] = True
             finally:
                 self.busy = False
 
