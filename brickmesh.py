@@ -303,6 +303,22 @@ class BrickMeshApp:
 
                 def _raw(direction, payload):
                     self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
+                    if direction == "RX" and len(payload) >= 58 and payload[0] == 0x05:
+                        import struct
+                        tx = payload[2]
+                        freq = struct.unpack_from("<I", payload, 48)[0] / 1000.0
+                        bw = struct.unpack_from("<I", payload, 52)[0] / 1000.0
+                        sf, cr = payload[56], payload[57]
+                        nm = payload[58:].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+                        self.xiao_status = {
+                            "name": nm or "Unnamed",
+                            "freq": f"{freq:.3f} MHz",
+                            "bw": f"{bw}",
+                            "sf": f"{sf}",
+                            "cr": f"{cr}",
+                            "tx": f"{tx} dBm",
+                            "key": payload[4:12].hex() + "...",
+                        }
 
                 mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
