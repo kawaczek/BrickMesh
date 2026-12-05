@@ -427,7 +427,9 @@ class BrickMeshApp:
             with zipfile.ZipFile(local_path, "r") as zf:
                 candidates = [
                     n for n in zf.namelist()
-                    if "seeed-xiao-s3" in n.lower() and n.endswith(".bin")
+                    if os.path.basename(n).startswith("firmware-")
+                    and "seeed-xiao-s3" in n.lower()
+                    and n.endswith(".bin")
                 ]
                 factory = [n for n in candidates if "update" not in n.lower()]
                 pick = (factory or candidates or [None])[0]
