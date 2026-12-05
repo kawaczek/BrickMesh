@@ -644,7 +644,20 @@ class BrickMeshApp:
             self.log(f"Nodes fetch error: {exc}")
 
     def refresh_nodes(self):
-        """Trigger async node list refresh."""
+        """Trigger node list refresh for active protocol."""
+        if self.protocol == "Meshtastic":
+            if self.mt is None:
+                self.log("Connect to Meshtastic first!")
+                return
+            if getattr(self.mt, "nodes", None):
+                self.nodes_list = [
+                    f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
+                    for nid, n in self.mt.nodes.items()
+                ]
+                self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
+            else:
+                self.log("Meshtastic: 0 nodes.")
+            return
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
