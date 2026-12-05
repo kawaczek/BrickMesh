@@ -883,16 +883,16 @@ class BrickMeshApp:
             for idx, act in enumerate(actions):
                 prefix = "> " if idx == sel else "  "
                 color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + act, True, color), (24, y))
+                self.screen.blit(self.font_sm.render(prefix + act, True, color), (cx, y))
                 y += 26
             y += 12
             for msg in self.messages[-6:]:
-                self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (24, y))
+                self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (cx, y))
                 y += 24
         elif self.tab_idx == 1:
-            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, ACCENT_COLOR), (24, y))
+            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, ACCENT_COLOR), (cx, y))
             y += 34
-            self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (24, y))
+            self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (cx, y))
             y += 28
             if not self.nodes_list:
                 empty_msg = (
@@ -900,10 +900,10 @@ class BrickMeshApp:
                     if self.mc is not None
                     else "Not connected. Press Connect in Mesh Chat."
                 )
-                self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (24, y))
+                self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (cx, y))
             else:
                 for node in self.nodes_list[:10]:
-                    self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (24, y))
+                    self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (cx, y))
                     y += 24
         elif self.tab_idx == 2:
             entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
@@ -914,19 +914,19 @@ class BrickMeshApp:
             for idx, label in enumerate(entries):
                 prefix = "> " if idx == sel else "  "
                 color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
                 y += 30
             if sel > 0 and self.catalog:
                 desc = get_role_description(self.catalog[sel - 1]["name"])
-                self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (24, y + 12))
+                self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 12))
         elif self.tab_idx == 3:
             self.screen.blit(
                 self.font_md.render("Press [A/Enter] to Ping & measure RSSI/SNR", True, ACCENT_COLOR),
-                (24, y),
+                (cx, y),
             )
             y += 40
             for line in self.rssi_history:
-                self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (24, y))
+                self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (cx, y))
                 y += 28
         elif self.tab_idx == 4:
             cfg_items = [
@@ -938,7 +938,7 @@ class BrickMeshApp:
             for idx, label in enumerate(cfg_items):
                 prefix = "> " if idx == sel else "  "
                 color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
                 y += 32
         elif self.tab_idx == 5:
             cfg_items = [
@@ -950,21 +950,21 @@ class BrickMeshApp:
             for idx, label in enumerate(cfg_items):
                 prefix = "> " if idx == sel else "  "
                 color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
                 y += 32
         elif self.tab_idx == 4:
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
             sel = self.selected_idx % 2
             c0 = ACCENT_COLOR if sel == 0 else TEXT_COLOR
             c1 = ACCENT_COLOR if sel == 1 else TEXT_COLOR
-            self.screen.blit(self.font_md.render(f"{'> ' if sel == 0 else '  '}Protocol: {self.protocol} (Press [A] to switch)", True, c0), (24, y))
+            self.screen.blit(self.font_md.render(f"{'> ' if sel == 0 else '  '}Protocol: {self.protocol} (Press [A] to switch)", True, c0), (cx, y))
             y += 32
-            self.screen.blit(self.font_md.render(f"{'> ' if sel == 1 else '  '}[Wi-Fi] Install Dependencies to lib/", True, c1), (24, y))
+            self.screen.blit(self.font_md.render(f"{'> ' if sel == 1 else '  '}[Wi-Fi] Install Dependencies to lib/", True, c1), (cx, y))
             y += 32
-            self.screen.blit(self.font_md.render(f"USB Serial: {ports_txt}", True, TEXT_COLOR), (24, y))
+            self.screen.blit(self.font_md.render(f"USB Serial: {ports_txt}", True, TEXT_COLOR), (cx, y))
             y += 36
             for log_line in self.logs[-10:]:
-                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (24, y))
+                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
                 y += 26
 
         if self.osk_open:
