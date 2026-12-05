@@ -245,6 +245,7 @@ class BrickMeshApp:
 
                 mc = MeshCore(UsbMeshCoreConnection())
                 await mc.connect()
+                await mc.commands.send_appstart()
             else:
                 mc = await MeshCore.create_serial(port)
             self.mc = mc
