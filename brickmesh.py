@@ -250,7 +250,7 @@ class BrickMeshApp:
                 orig_serial = serial.Serial
                 serial.Serial = lambda *a, **kw: UsbCdcSerial()
                 try:
-                    self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
+                    self.mt = meshtastic.serial_interface.SerialInterface(devPath="/dev/null")
                 finally:
                     serial.Serial = orig_serial
             else:
