@@ -638,11 +638,15 @@ class BrickMeshApp:
             return
         try:
             res = await self.mc.commands.get_contacts()
-            payload = getattr(res, "payload", res)
-            if isinstance(payload, dict):
+            contacts = getattr(self.mc, "contacts", None)
+            if not contacts:
+                payload = getattr(res, "payload", res)
+                if isinstance(payload, dict) and "reason" not in payload:
+                    contacts = payload
+            if isinstance(contacts, dict):
                 self.nodes_list = [
                     f"{v.get('adv_name', k[:8])} ({k[:8]})"
-                    for k, v in payload.items()
+                    for k, v in contacts.items()
                     if isinstance(v, dict)
                 ]
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
