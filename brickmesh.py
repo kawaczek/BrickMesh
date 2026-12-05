@@ -52,7 +52,7 @@ OSK_ROWS = [
     list("1234567890"),
     list("QWERTYUIOP"),
     list("ASDFGHJKL_"),
-    list("ZXCVBNM.?!"),
+    list("ZXCVBNM.,!"),
     ["SPACE", "DEL", "SEND", "CLOSE"],
 ]
 GITHUB_REPOS = [
@@ -157,6 +157,7 @@ class BrickMeshApp:
 
         # On-screen keyboard & tab menu state
         self.osk_open = False
+        self.osk_mode = "msg"
         self.osk_row = 0
         self.osk_col = 0
         self.draft_text = ""
@@ -633,7 +634,26 @@ class BrickMeshApp:
         elif key == "DEL":
             self.draft_text = self.draft_text[:-1]
         elif key == "SEND":
-            self.send_mesh_message(self.draft_text)
+            if self.osk_mode == "msg":
+                self.send_mesh_message(self.draft_text)
+            elif self.osk_mode == "name":
+                name_val = self.draft_text.strip()
+                if name_val and self.mc is not None:
+                    asyncio.run_coroutine_threadsafe(
+                        self.mc.commands.set_name(name_val), self._loop
+                    )
+                    self.log(f"Node name set: {name_val}")
+            elif self.osk_mode == "radio":
+                try:
+                    parts = [float(x.strip()) for x in self.draft_text.split(",")]
+                    if len(parts) == 4 and self.mc is not None:
+                        asyncio.run_coroutine_threadsafe(
+                            self.mc.commands.set_radio(parts[0], parts[1], int(parts[2]), int(parts[3])),
+                            self._loop,
+                        )
+                        self.log(f"Radio set: {parts[0]} MHz")
+                except Exception as exc:
+                    self.log(f"Invalid radio format: {exc}")
             self.draft_text = ""
             self.osk_open = False
         elif key == "CLOSE":
@@ -682,9 +702,18 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
-            if self.selected_idx % 5 < 3:
-                self.run_in_thread(self.apply_config_action, self.selected_idx % 5)
-            elif self.selected_idx % 5 == 3:
+            sel = self.selected_idx % 5
+            if sel == 0:
+                self.osk_mode = "name"
+                self.draft_text = "BrickMesh"
+                self.osk_open = True
+            elif sel == 1:
+                self.osk_mode = "radio"
+                self.draft_text = "869.618,62.5,8,8"
+                self.osk_open = True
+            elif sel == 2:
+                self.run_in_thread(self.apply_config_action, 2)
+            elif sel == 3:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
