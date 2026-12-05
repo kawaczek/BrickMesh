@@ -504,7 +504,7 @@ class BrickMeshApp:
                             self.app_ref.flash_popup["status"] = "Connecting... Hold BOOT + RESET on XIAO!"
                     elif "Erasing" in s:
                         if self.app_ref.flash_popup is not None:
-                            self.app_ref.flash_popup["status"] = "Erasing flash..."
+                            self.app_ref.flash_popup["status"] = "Erasing flash (takes ~15s)..."
                     m = re.search(r"(\d+\.\d+)%", s)
                     if m:
                         pct = float(m.group(1))
