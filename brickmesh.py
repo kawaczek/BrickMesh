@@ -1340,6 +1340,9 @@ class BrickMeshApp:
                     new_ports = detect_serial_ports()
                     if new_ports != self.serial_ports:
                         self.serial_ports = new_ports
+                        if not new_ports:
+                            self.mc = None
+                            self.mt = None
                         self.log(f"USB: {', '.join(new_ports) or 'Disconnected'}")
             self.draw()
             clock.tick(30)
