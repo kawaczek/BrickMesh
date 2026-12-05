@@ -841,7 +841,11 @@ class BrickMeshApp:
                 if event.button == 5:  # A (Trimui Brick Knulli)
                     self.handle_action()
                 elif event.button == 4:  # B (Trimui Brick Knulli)
-                    if self.osk_open:
+                    if self.flash_popup is not None:
+                        self.flash_popup = None
+                    elif self.preset_popup:
+                        self.preset_popup = False
+                    elif self.osk_open:
                         self.draft_text = self.draft_text[:-1]
                 elif event.button == 12:  # Menu button toggles tab menu
                     self.menu_open = not self.menu_open
