@@ -524,22 +524,21 @@ class BrickMeshApp:
             serial.serial_for_url = lambda *a, **kw: UsbCdcSerial()
             sys.stdout = _ProgressCapture(self, orig_stdout)
             try:
-                esptool.main(
-                    [
-                        "--chip",
-                        "esp32s3",
-                        "--port",
-                        port,
-                        "--baud",
-                        "460800",
-                        "--before",
-                        "no-reset",
-                        "write-flash",
-                        "--erase-all",
-                        offset,
-                        local_path,
-                    ]
-                )
+                flash_args = [
+                    "--chip",
+                    "esp32s3",
+                    "--port",
+                    port,
+                    "--baud",
+                    "460800",
+                    "--before",
+                    "no-reset",
+                    "write-flash",
+                ]
+                if "meshtastic" in item["name"].lower():
+                    flash_args.append("--erase-all")
+                flash_args.extend([offset, local_path])
+                esptool.main(flash_args)
                 self.log(f"Flash OK: {item['name']} (100%)")
                 if self.flash_popup is not None:
                     self.flash_popup.update({"pct": 100.0, "status": "Flash OK! Press [A] to close.", "done": True})
@@ -747,10 +746,11 @@ class BrickMeshApp:
         if self.preset_popup:
             p = RADIO_PRESETS[self.preset_idx]
             if self.mc is not None:
-                asyncio.run_coroutine_threadsafe(
-                    self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
-                )
-            self.log(f"Preset: {p[0]} ({p[1]} MHz)")
+                async def _apply_p():
+                    await self.mc.commands.set_radio(p[1], p[2], p[3], p[4])
+                    await self.mc.commands.set_tx_power(22)
+                asyncio.run_coroutine_threadsafe(_apply_p(), self._loop)
+            self.log(f"Preset: {p[0]} ({p[1]} MHz, 22dBm)")
             save_settings(self.protocol, self.preset_idx)
             self.preset_popup = False
             return
