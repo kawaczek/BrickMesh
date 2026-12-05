@@ -279,6 +279,26 @@ class BrickMeshApp:
             self.log(f"GitHub fetch error: {exc}")
             return
 
+        # Also fetch latest Meshtastic ESP32-S3 zip
+        try:
+            mt_url = "https://api.github.com/repos/meshtastic/firmware/releases/latest"
+            mt_req = urllib.request.Request(mt_url, headers={"User-Agent": "BrickMesh/1.0"})
+            with urllib.request.urlopen(mt_req, timeout=10) as resp:
+                mt_rel = json.loads(resp.read().decode("utf-8"))
+            mt_tag = mt_rel.get("tag_name", "")
+            for asset in mt_rel.get("assets", []):
+                aname = asset.get("name", "")
+                if aname.startswith("firmware-esp32s3-") and aname.endswith(".zip"):
+                    found_by_role["meshtastic_xiao_s3"] = {
+                        "name": f"Meshtastic XIAO S3 ({mt_tag})",
+                        "filename": aname,
+                        "offset": "0x0",
+                        "url": asset.get("browser_download_url", ""),
+                    }
+                    break
+        except Exception as exc:
+            self.log(f"Meshtastic fetch error: {exc}")
+
         if found_by_role:
             self.catalog = list(found_by_role.values())
             save_catalog(self.catalog)
@@ -299,6 +319,27 @@ class BrickMeshApp:
             self.log(f"Downloading {filename}...")
             urllib.request.urlretrieve(url, local_path)
             self.log(f"Downloaded {filename}")
+
+        if local_path.endswith(".zip"):
+            self.log("Extracting XIAO S3 .bin from zip...")
+            extracted_bin = None
+            with zipfile.ZipFile(local_path, "r") as zf:
+                candidates = [
+                    n for n in zf.namelist()
+                    if "seeed-xiao-s3" in n.lower() and n.endswith(".bin")
+                ]
+                factory = [n for n in candidates if "update" not in n.lower()]
+                pick = (factory or candidates or [None])[0]
+                if pick:
+                    out_name = os.path.basename(pick)
+                    extracted_bin = os.path.join(FIRMWARE_DIR, out_name)
+                    with zf.open(pick) as src, open(extracted_bin, "wb") as dst:
+                        dst.write(src.read())
+            if not extracted_bin:
+                self.log("No seeed-xiao-s3 .bin found in zip!")
+                return
+            local_path = extracted_bin
+            filename = os.path.basename(extracted_bin)
 
         ports = detect_serial_ports()
         if not ports:
@@ -368,7 +409,7 @@ class BrickMeshApp:
         """Download pure-Python wheel dependencies from PyPI into lib/ without pip."""
         lib_dir = os.path.join(APP_DIR, "lib")
         os.makedirs(lib_dir, exist_ok=True)
-        pkgs = ["pyserial", "pyusb", "esptool", "meshcore", "bleak"]
+        pkgs = ["pyserial", "pyusb", "esptool", "meshcore", "bleak", "meshtastic"]
         for pkg in pkgs:
             self.log(f"Installing {pkg} from PyPI...")
             try:
