@@ -262,18 +262,35 @@ class BrickMeshApp:
             self.ble_devices = [
                 (d.name or "Unknown", d.address)
                 for d in devices
-                if d.name and ("mesh" in d.name.lower() or "xiao" in d.name.lower())
             ]
             if self.ble_devices:
-                name, addr = self.ble_devices[0]
-                save_ble_config(addr, self.ble_pin)
-                subprocess.run(["bluetoothctl", "trust", addr], capture_output=True)
-                self.log(f"Saved & trusted BLE: {name} ({addr})")
-                self.messages.append(f"[BLE] Saved {name} ({addr})")
+                self.log(f"Found {len(self.ble_devices)} BLE device(s). Select & press A.")
             else:
-                self.log("No MeshCore/XIAO BLE devices found.")
+                self.log("No BLE devices found.")
 
         asyncio.run(_scan())
+
+    def connect_ble_device(self, name, addr):
+        """Connect to a selected BLE MeshCore device."""
+        self.log(f"Connecting BLE: {name} ({addr})...")
+        try:
+            from meshcore import MeshCore
+        except ImportError as exc:
+            self.log(f"MeshCore ImportError: {exc}")
+            return
+
+        save_ble_config(addr, self.ble_pin)
+        subprocess.run(["bluetoothctl", "trust", addr], capture_output=True)
+
+        async def _ble_conn():
+            mc = await MeshCore.create_ble(addr, pin=self.ble_pin)
+            self.mc = mc
+            n = mc.self_info.get("name", name) if mc.self_info else name
+            self.messages.append(f"[BLE] Connected: {n} ({addr})")
+            self.log(f"Connected BLE: {n}")
+            await self._refresh_nodes_async()
+
+        asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
 
     def send_mesh_message(self, text):
         """Send a message via active MeshCore session."""
@@ -582,16 +599,20 @@ class BrickMeshApp:
             return
 
         if self.tab_idx == 0:
-            idx = self.selected_idx % (len(QUICK_MESSAGES) + 2)
+            total = len(QUICK_MESSAGES) + 2 + len(self.ble_devices)
+            idx = self.selected_idx % total
             if idx == 0:
                 self.run_in_thread(self.connect_usb_meshcore)
             elif idx == 1:
                 self.osk_open = True
                 self.osk_row = 0
                 self.osk_col = 0
-            else:
+            elif idx < 2 + len(QUICK_MESSAGES):
                 msg = QUICK_MESSAGES[idx - 2]
                 self.send_mesh_message(msg)
+            else:
+                name, addr = self.ble_devices[idx - 2 - len(QUICK_MESSAGES)]
+                self.run_in_thread(self.connect_ble_device, name, addr)
         elif self.tab_idx == 1:
             self.run_in_thread(self.refresh_nodes)
         elif self.tab_idx == 2:
@@ -713,9 +734,11 @@ class BrickMeshApp:
 
         y = 74
         if self.tab_idx == 0:
-            actions = ["Connect (USB / BLE Scan)", "Open Keyboard..."] + [
-                f"Send: {m}" for m in QUICK_MESSAGES
-            ]
+            actions = (
+                ["Connect (USB / BLE Scan)", "Open Keyboard..."]
+                + [f"Send: {m}" for m in QUICK_MESSAGES]
+                + [f"BLE: {n} ({a})" for n, a in self.ble_devices]
+            )
             sel = self.selected_idx % len(actions)
             for idx, act in enumerate(actions):
                 prefix = "> " if idx == sel else "  "

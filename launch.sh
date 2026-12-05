@@ -11,6 +11,8 @@ echo "=== Starting BrickMesh $(date) ===" > "$LOG_FILE"
 
 export LD_LIBRARY_PATH="$APP_DIR/lib:$LD_LIBRARY_PATH"
 export PYTHONPATH="$APP_DIR:$APP_DIR/lib:$PYTHONPATH"
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/run/dbus/system_bus_socket"
+bluetoothctl power on >/dev/null 2>&1 || true
 
 PYTHON=""
 if command -v python3 >/dev/null 2>&1; then
