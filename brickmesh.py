@@ -821,11 +821,16 @@ class BrickMeshApp:
         w, h = self.screen.get_size()
         self.screen.fill(BG_COLOR)
 
-        # Modern Header Card
-        pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 52), border_radius=10)
-        pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 52), 1, border_radius=10)
-        title = self.font_lg.render(f"BrickMesh  |  {TABS[self.tab_idx]}", True, ACCENT_COLOR)
-        self.screen.blit(title, (28, 20))
+        # Modern Split-Pane Layout: Left Sidebar (Tabs) + Right Content Card
+        sidebar_w = 195
+        content_x = sidebar_w + 24
+        content_w = w - content_x - 16
+
+        # Header Bar
+        pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 48), border_radius=10)
+        pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 48), 1, border_radius=10)
+        title = self.font_md.render("BrickMesh", True, ACCENT_COLOR)
+        self.screen.blit(title, (28, 22))
 
         if self.busy:
             badge_txt, badge_col = "BUSY...", WARN_COLOR
@@ -835,10 +840,30 @@ class BrickMeshApp:
             badge_txt, badge_col = "OFFLINE", ERR_COLOR
         badge = self.font_sm.render(badge_txt, True, BG_COLOR)
         bw = badge.get_width() + 18
-        pygame.draw.rect(self.screen, badge_col, (w - bw - 26, 22, bw, 28), border_radius=14)
-        self.screen.blit(badge, (w - bw - 17, 26))
+        pygame.draw.rect(self.screen, badge_col, (w - bw - 26, 20, bw, 28), border_radius=14)
+        self.screen.blit(badge, (w - bw - 17, 24))
 
-        y = 78
+        # Left Sidebar Card
+        pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
+        pygame.draw.rect(self.screen, CARD_BORDER, (14, 68, sidebar_w, h - 144), 1, border_radius=10)
+        sy = 82
+        short_tabs = ["Chat", "Nodes", "Flash", "Range", "Settings"]
+        for idx, tname in enumerate(short_tabs):
+            active = idx == self.tab_idx
+            if active:
+                pygame.draw.rect(self.screen, ACCENT_COLOR, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
+                tcol = BG_COLOR
+            else:
+                tcol = TEXT_COLOR
+            self.screen.blit(self.font_sm.render(tname, True, tcol), (32, sy + 2))
+            sy += 42
+
+        # Right Content Card
+        pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
+        pygame.draw.rect(self.screen, CARD_BORDER, (content_x, 68, content_w, h - 144), 1, border_radius=10)
+
+        y = 84
+        cx = content_x + 16
         if self.tab_idx == 0:
             actions = (
                 ["Connect (USB / BLE Scan)", "Open Keyboard..."]
