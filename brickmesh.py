@@ -38,7 +38,7 @@ MUTED_COLOR = (140, 150, 170)
 WARN_COLOR = (240, 173, 78)
 ERR_COLOR = (229, 83, 83)
 
-TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Radio Config", "Status"]
+TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status"]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -603,9 +603,9 @@ class BrickMeshApp:
         elif self.tab_idx == 3:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
-            self.run_in_thread(self.apply_config_action, self.selected_idx % 3)
-        elif self.tab_idx == 5:
-            if self.selected_idx % 2 == 0:
+            if self.selected_idx % 5 < 3:
+                self.run_in_thread(self.apply_config_action, self.selected_idx % 5)
+            elif self.selected_idx % 5 == 3:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
@@ -700,6 +700,15 @@ class BrickMeshApp:
         title = self.font_lg.render(f"BrickMesh  |  {TABS[self.tab_idx]}", True, ACCENT_COLOR)
         self.screen.blit(title, (20, 16))
 
+        if self.busy:
+            badge_txt, badge_col = "[BUSY...]", WARN_COLOR
+        elif self.mc is not None:
+            badge_txt, badge_col = "[CONNECTED]", ACCENT_COLOR
+        else:
+            badge_txt, badge_col = "[OFFLINE]", ERR_COLOR
+        badge = self.font_sm.render(badge_txt, True, badge_col)
+        self.screen.blit(badge, (w - badge.get_width() - 20, 22))
+
         pygame.draw.line(self.screen, PANEL_COLOR, (20, 56), (w - 20, 56), 2)
 
         y = 74
@@ -723,7 +732,12 @@ class BrickMeshApp:
             self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (24, y))
             y += 28
             if not self.nodes_list:
-                self.screen.blit(self.font_sm.render("No nodes yet (Connect first).", True, MUTED_COLOR), (24, y))
+                empty_msg = (
+                    "Connected: 0 nodes in range (try Advert in Config)."
+                    if self.mc is not None
+                    else "Not connected. Press Connect in Mesh Chat."
+                )
+                self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (24, y))
             else:
                 for node in self.nodes_list[:10]:
                     self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (24, y))
