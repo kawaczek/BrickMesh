@@ -323,6 +323,10 @@ class BrickMeshApp:
                 mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
                 res = await mc.commands.send_appstart()
+                try:
+                    await mc.commands.set_manual_add_contacts(False)
+                except Exception:
+                    pass
             else:
                 mc = await MeshCore.create_serial(port)
                 res = None
