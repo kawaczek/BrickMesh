@@ -823,6 +823,7 @@ class BrickMeshApp:
                         self.log("No Meshtastic nodes yet.")
                 elif sel == 3:
                     self.protocol = "MeshCore"
+                    self.selected_idx = 0
                     save_settings(self.protocol, self.preset_idx)
                     self.log("Switched to MeshCore")
                 else:
@@ -859,6 +860,7 @@ class BrickMeshApp:
                     self.log(f"XIAO: {info.get('name', 'Connected')} | {info.get('radio_freq', '--')} MHz")
             elif sel == 6:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
+                self.selected_idx = 0
                 save_settings(self.protocol, self.preset_idx)
                 self.serial_ports = detect_serial_ports()
                 self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
