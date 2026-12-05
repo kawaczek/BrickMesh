@@ -38,7 +38,7 @@ MUTED_COLOR = (140, 150, 170)
 WARN_COLOR = (240, 173, 78)
 ERR_COLOR = (229, 83, 83)
 
-TABS = ["Mesh Chat", "Flash XIAO", "Range Test", "Status"]
+TABS = ["Mesh Chat", "Flash XIAO", "Range Test", "Config", "Status"]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -146,6 +146,9 @@ class BrickMeshApp:
         self.protocol = "MeshCore"  # "MeshCore" or "Meshtastic"
         self.rssi_history = []
         self.busy = False
+        self.mc = None
+        self._loop = asyncio.new_event_loop()
+        threading.Thread(target=self._loop.run_forever, daemon=True).start()
 
         # On-screen keyboard state
         self.osk_open = False
@@ -212,6 +215,8 @@ class BrickMeshApp:
             return
 
         async def _connect():
+            from meshcore import EventType
+
             if port.startswith("usb:"):
                 from usb_cdc_serial import UsbMeshCoreConnection
 
@@ -219,12 +224,22 @@ class BrickMeshApp:
                 await mc.connect()
             else:
                 mc = await MeshCore.create_serial(port)
+            self.mc = mc
             name = mc.self_info.get("name", "MeshCore") if mc.self_info else "MeshCore"
             self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
             self.log(f"Connected to {name} ({port})")
-            await mc.disconnect()
 
-        asyncio.run(_connect())
+            def _on_rx(event):
+                txt = getattr(event, "payload", {}).get("text", str(event))
+                self.messages.append(f"[RX] {txt}")
+
+            try:
+                mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
+                mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
+            except Exception:
+                pass
+
+        asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=12)
 
     def scan_ble_devices(self):
         """Scan for nearby MeshCore BLE devices using bleak."""
@@ -254,12 +269,19 @@ class BrickMeshApp:
         asyncio.run(_scan())
 
     def send_mesh_message(self, text):
-        """Send a message via USB or BLE MeshCore."""
+        """Send a message via active MeshCore session."""
         if not text.strip():
             return
         self.messages.append(f"[Me] {text}")
-        self.log(f"Queued message: {text}")
-        # Actual send hook when persistent session is active
+        if self.mc is None:
+            self.log("Not connected! Press Connect first.")
+            return
+
+        async def _send():
+            await self.mc.commands.send_chan_msg(0, text)
+            self.log(f"Sent: {text}")
+
+        asyncio.run_coroutine_threadsafe(_send(), self._loop)
 
     def refresh_github_catalog(self):
         """Fetch latest Xiao_S3_WIO *-merged.bin releases from meshcore-dev/MeshCore."""
@@ -467,12 +489,39 @@ class BrickMeshApp:
         self.log("Dependencies installed in lib/!")
 
     def run_range_ping(self):
-        """Record a simulated or live RSSI/SNR sample."""
-        self.log("Sending range ping...")
-        self.rssi_history.append("Ping -> RSSI: -78 dBm | SNR: +7.5 dB")
-        if len(self.rssi_history) > 10:
-            self.rssi_history.pop(0)
-        self.log("Range ping complete.")
+        """Send a live MeshCore advert/ping if connected."""
+        if self.mc is None:
+            self.log("Not connected! Press Connect first.")
+            return
+        self.log("Sending MeshCore advert/ping...")
+
+        async def _ping():
+            await self.mc.commands.send_advert()
+            self.rssi_history.append("Advert/Ping sent (Public Ch 0)")
+            if len(self.rssi_history) > 10:
+                self.rssi_history.pop(0)
+            self.log("Range advert sent.")
+
+        asyncio.run_coroutine_threadsafe(_ping(), self._loop).result(timeout=8)
+
+    def apply_config_action(self, idx):
+        """Apply radio/node config action on connected MeshCore."""
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+
+        async def _cfg():
+            if idx == 0:
+                await self.mc.commands.set_name("BrickMesh")
+                self.log("Node name set to: BrickMesh")
+            elif idx == 1:
+                await self.mc.commands.set_radio(869.525, 250.0, 11, 5)
+                self.log("Radio set: EU 869.525 MHz (BW250 SF11 CR5)")
+            elif idx == 2:
+                await self.mc.commands.send_advert()
+                self.log("Advert broadcast sent!")
+
+        asyncio.run_coroutine_threadsafe(_cfg(), self._loop).result(timeout=8)
 
     def handle_osk_action(self):
         """Handle A/Enter press inside the on-screen keyboard."""
@@ -516,6 +565,20 @@ class BrickMeshApp:
         elif self.tab_idx == 2:
             self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 3:
+            cfg_items = [
+                "Set Node Name: BrickMesh",
+                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
+                "Broadcast Advert Now",
+            ]
+            sel = self.selected_idx % len(cfg_items)
+            for idx, label in enumerate(cfg_items):
+                prefix = "> " if idx == sel else "  "
+                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                y += 32
+        elif self.tab_idx == 4:
+            self.run_in_thread(self.apply_config_action, self.selected_idx % 3)
+        elif self.tab_idx == 4:
             if self.selected_idx % 2 == 0:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
                 self.serial_ports = detect_serial_ports()
@@ -654,6 +717,18 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (24, y))
                 y += 28
         elif self.tab_idx == 3:
+            cfg_items = [
+                "Set Node Name: BrickMesh",
+                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
+                "Broadcast Advert Now",
+            ]
+            sel = self.selected_idx % len(cfg_items)
+            for idx, label in enumerate(cfg_items):
+                prefix = "> " if idx == sel else "  "
+                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(prefix + label, True, color), (24, y))
+                y += 32
+        elif self.tab_idx == 4:
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
             sel = self.selected_idx % 2
             c0 = ACCENT_COLOR if sel == 0 else TEXT_COLOR
