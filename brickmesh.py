@@ -546,8 +546,8 @@ class BrickMeshApp:
                 await self.mc.commands.set_name("BrickMesh")
                 self.log("Node name set to: BrickMesh")
             elif idx == 1:
-                await self.mc.commands.set_radio(869.525, 250.0, 11, 5)
-                self.log("Radio set: EU 869.525 MHz (BW250 SF11 CR5)")
+                await self.mc.commands.set_radio(869.618, 62.5, 8, 8)
+                self.log("Radio set: EU/PL 869.618 MHz (BW62.5 SF8 CR8)")
             elif idx == 2:
                 await self.mc.commands.send_advert()
                 self.log("Advert broadcast sent!")
