@@ -38,7 +38,7 @@ MUTED_COLOR = (140, 150, 170)
 WARN_COLOR = (240, 173, 78)
 ERR_COLOR = (229, 83, 83)
 
-TABS = ["Chat", "Nodes", "Flash", "Range", "Config", "Status"]
+TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Radio Config", "Status"]
 QUICK_MESSAGES = [
     "OK",
     "Range test!",
@@ -151,11 +151,13 @@ class BrickMeshApp:
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
 
-        # On-screen keyboard state
+        # On-screen keyboard & tab menu state
         self.osk_open = False
         self.osk_row = 0
         self.osk_col = 0
         self.draft_text = ""
+        self.menu_open = False
+        self.menu_idx = 0
 
         os.makedirs(FIRMWARE_DIR, exist_ok=True)
 
@@ -570,6 +572,11 @@ class BrickMeshApp:
 
     def handle_action(self):
         """Handle A / Enter button press."""
+        if self.menu_open:
+            self.tab_idx = self.menu_idx % len(TABS)
+            self.selected_idx = 0
+            self.menu_open = False
+            return
         if self.osk_open:
             self.handle_osk_action()
             return
@@ -607,6 +614,10 @@ class BrickMeshApp:
 
     def handle_nav(self, dx, dy):
         """Handle D-pad / arrow navigation."""
+        if self.menu_open:
+            if dy != 0:
+                self.menu_idx = (self.menu_idx + dy) % len(TABS)
+            return
         if self.osk_open:
             if dy != 0:
                 self.osk_row = (self.osk_row + dy) % len(OSK_ROWS)
@@ -651,8 +662,9 @@ class BrickMeshApp:
                 elif event.button == 4:  # B (Trimui Brick Knulli)
                     if self.osk_open:
                         self.draft_text = self.draft_text[:-1]
-                elif event.button == 12:  # Menu
-                    self.running = False
+                elif event.button == 12:  # Menu button toggles tab menu
+                    self.menu_open = not self.menu_open
+                    self.menu_idx = self.tab_idx
                 # Select (14) + Start (13) combo to exit
                 for js in self.joysticks:
                     n_btn = js.get_numbuttons()
@@ -685,19 +697,12 @@ class BrickMeshApp:
         w, h = self.screen.get_size()
         self.screen.fill(BG_COLOR)
 
-        title = self.font_lg.render("BrickMesh", True, ACCENT_COLOR)
-        self.screen.blit(title, (20, 12))
+        title = self.font_lg.render(f"BrickMesh  |  {TABS[self.tab_idx]}", True, ACCENT_COLOR)
+        self.screen.blit(title, (20, 16))
 
-        x_off = 20
-        for idx, name in enumerate(TABS):
-            color = ACCENT_COLOR if idx == self.tab_idx else MUTED_COLOR
-            surf = self.font_sm.render(f"[{name}]", True, color)
-            self.screen.blit(surf, (x_off, 50))
-            x_off += surf.get_width() + 10
+        pygame.draw.line(self.screen, PANEL_COLOR, (20, 56), (w - 20, 56), 2)
 
-        pygame.draw.line(self.screen, PANEL_COLOR, (20, 76), (w - 20, 76), 2)
-
-        y = 90
+        y = 74
         if self.tab_idx == 0:
             actions = ["Connect (USB / BLE Scan)", "Open Keyboard..."] + [
                 f"Send: {m}" for m in QUICK_MESSAGES
@@ -787,10 +792,21 @@ class BrickMeshApp:
 
         if self.osk_open:
             self.draw_osk(w, h)
+        if self.menu_open:
+            menu_rect = pygame.Rect(40, 70, 340, len(TABS) * 38 + 30)
+            pygame.draw.rect(self.screen, PANEL_COLOR, menu_rect, border_radius=8)
+            pygame.draw.rect(self.screen, ACCENT_COLOR, menu_rect, 2, border_radius=8)
+            my = 86
+            for idx, name in enumerate(TABS):
+                sel = idx == self.menu_idx
+                color = ACCENT_COLOR if sel else TEXT_COLOR
+                prefix = "> " if sel else "  "
+                self.screen.blit(self.font_md.render(prefix + name, True, color), (56, my))
+                my += 36
 
         pygame.draw.rect(self.screen, PANEL_COLOR, (0, h - 68, w, 68))
         hints_surf = self.font_sm.render(
-            "[L/R] Tab  [U/D] Select  [A] OK  [Select+Start] Exit", True, MUTED_COLOR
+            "[Menu] Tabs  [U/D] Select  [A] OK  [Select+Start] Exit", True, MUTED_COLOR
         )
         self.screen.blit(hints_surf, (20, h - 62))
         status_surf = self.font_sm.render(
