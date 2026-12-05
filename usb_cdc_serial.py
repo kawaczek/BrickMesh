@@ -74,7 +74,10 @@ class UsbCdcSerial:
             self.dev.ctrl_transfer(0x21, 0x20, 0, self.comm_intf, struct.pack("<IBBB", self.baudrate, 0, 0, 8), timeout=500)
         except usb.core.USBError:
             pass
+        self.setDTR(False)
+        time.sleep(0.05)
         self.setDTR(True)
+        self.reset_input_buffer()
 
     def _send_control_line_state(self):
         val = (1 if self._dtr else 0) | (2 if self._rts else 0)
