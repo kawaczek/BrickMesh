@@ -871,10 +871,13 @@ class BrickMeshApp:
                 else:
                     def _read_info():
                         async def _do():
-                            await self.mc.commands.send_appstart()
+                            try:
+                                await asyncio.wait_for(self.mc.commands.send_appstart(), timeout=3.0)
+                            except Exception:
+                                pass
                             info = self.mc.self_info or {}
                             self.log(f"XIAO: {info.get('name', 'OK')} | {info.get('radio_freq', '--')} MHz")
-                        asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=10)
+                        asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=6)
                     self.run_in_thread(_read_info)
             elif sel == 6:
                 self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
