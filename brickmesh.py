@@ -248,11 +248,14 @@ class BrickMeshApp:
                 from usb_cdc_serial import UsbCdcSerial
 
                 orig_serial = serial.Serial
+                orig_hupcl = meshtastic.serial_interface.SerialInterface._set_hupcl_with_termios
                 serial.Serial = lambda *a, **kw: UsbCdcSerial()
+                meshtastic.serial_interface.SerialInterface._set_hupcl_with_termios = lambda *a, **kw: None
                 try:
                     self.mt = meshtastic.serial_interface.SerialInterface(devPath="/dev/null")
                 finally:
                     serial.Serial = orig_serial
+                    meshtastic.serial_interface.SerialInterface._set_hupcl_with_termios = orig_hupcl
             else:
                 self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
             self.messages.append(f"[Meshtastic USB] Connected to {port}")
