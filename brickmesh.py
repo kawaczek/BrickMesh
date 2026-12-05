@@ -158,6 +158,7 @@ class BrickMeshApp:
         self.draft_text = ""
         self.menu_open = False
         self.menu_idx = 0
+        self.flash_popup = None
 
         os.makedirs(FIRMWARE_DIR, exist_ok=True)
 
@@ -367,6 +368,7 @@ class BrickMeshApp:
         filename = item["filename"]
         local_path = os.path.join(FIRMWARE_DIR, filename)
         url = item.get("url", "")
+        self.flash_popup = {"title": item["name"], "status": "Preparing...", "pct": 0.0, "done": False}
 
         if not os.path.exists(local_path):
             if not url:
@@ -427,9 +429,13 @@ class BrickMeshApp:
                 def write(self, s):
                     self.orig.write(s)
                     self.orig.flush()
-                    m = re.search(r"(\d+\.\d+%)", s)
+                    m = re.search(r"(\d+\.\d+)%", s)
                     if m:
-                        self.app_ref.status_line = f"Flashing {filename}: {m.group(1)}"
+                        pct = float(m.group(1))
+                        self.app_ref.status_line = f"Flashing {filename}: {pct:.1f}%"
+                        if self.app_ref.flash_popup is not None:
+                            self.app_ref.flash_popup["pct"] = pct
+                            self.app_ref.flash_popup["status"] = f"Writing flash... {pct:.1f}%"
                     return len(s)
 
                 def flush(self):
@@ -458,11 +464,17 @@ class BrickMeshApp:
                     ]
                 )
                 self.log(f"Flash OK: {item['name']} (100%)")
+                if self.flash_popup is not None:
+                    self.flash_popup.update({"pct": 100.0, "status": "Flash OK! Press [A] to close.", "done": True})
             except SystemExit as exc:
                 if exc.code == 0:
                     self.log(f"Flash OK: {item['name']} (100%)")
+                    if self.flash_popup is not None:
+                        self.flash_popup.update({"pct": 100.0, "status": "Flash OK! Press [A] to close.", "done": True})
                 else:
                     self.log("Flash failed! Hold BOOT + Reset and retry.")
+                    if self.flash_popup is not None:
+                        self.flash_popup.update({"status": "Flash failed! Press [A] to close.", "done": True})
             finally:
                 sys.stdout = orig_stdout
                 serial.Serial = orig_serial
@@ -617,6 +629,10 @@ class BrickMeshApp:
 
     def handle_action(self):
         """Handle A / Enter button press."""
+        if self.flash_popup is not None:
+            if self.flash_popup.get("done"):
+                self.flash_popup = None
+            return
         if self.menu_open:
             self.tab_idx = self.menu_idx % len(TABS)
             self.selected_idx = 0
@@ -857,6 +873,18 @@ class BrickMeshApp:
 
         if self.osk_open:
             self.draw_osk(w, h)
+        if self.flash_popup is not None:
+            pw, ph = w - 120, 170
+            px, py = 60, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, ACCENT_COLOR, (px, py, pw, ph), 2, border_radius=10)
+            self.screen.blit(self.font_md.render(self.flash_popup["title"][:42], True, ACCENT_COLOR), (px + 20, py + 20))
+            self.screen.blit(self.font_sm.render(self.flash_popup["status"], True, TEXT_COLOR), (px + 20, py + 62))
+            bar_w = pw - 40
+            pygame.draw.rect(self.screen, BG_COLOR, (px + 20, py + 104, bar_w, 24), border_radius=4)
+            fill_w = int(bar_w * max(0.0, min(100.0, self.flash_popup["pct"])) / 100.0)
+            if fill_w > 0:
+                pygame.draw.rect(self.screen, ACCENT_COLOR, (px + 20, py + 104, fill_w, 24), border_radius=4)
         if self.menu_open:
             menu_rect = pygame.Rect(40, 70, 340, len(TABS) * 38 + 30)
             pygame.draw.rect(self.screen, PANEL_COLOR, menu_rect, border_radius=8)
