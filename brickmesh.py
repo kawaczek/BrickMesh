@@ -950,29 +950,29 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (cx, y))
                 y += 28
         elif self.tab_idx == 4:
+            p = RADIO_PRESETS[self.preset_idx]
             cfg_items = [
-                "Set Node Name: BrickMesh",
-                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
+                "Set Node Name...",
+                f"Radio Preset: {p[0]} ({p[1]} MHz)",
+                "Set Radio Manual (MHz,BW,SF,CR)...",
                 "Broadcast Advert Now",
+                "Read XIAO Info",
+                f"Protocol: {self.protocol} (Press [A] to switch)",
+                "[Wi-Fi] Install Dependencies to lib/",
             ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
                 prefix = "> " if idx == sel else "  "
                 color = ACCENT_COLOR if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
-                y += 32
-        elif self.tab_idx == 5:
-            cfg_items = [
-                "Set Node Name: BrickMesh",
-                "Set Radio: EU 869.525 MHz (BW250 SF11 CR5)",
-                "Broadcast Advert Now",
-            ]
-            sel = self.selected_idx % len(cfg_items)
-            for idx, label in enumerate(cfg_items):
-                prefix = "> " if idx == sel else "  "
-                color = ACCENT_COLOR if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(prefix + label, True, color), (cx, y))
-                y += 32
+                y += 28
+            y += 8
+            ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
+            self.screen.blit(self.font_sm.render(f"USB: {ports_txt}", True, TEXT_COLOR), (cx, y))
+            y += 24
+            for log_line in self.logs[-5:]:
+                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
+                y += 22
         elif self.tab_idx == 4:
             ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
             sel = self.selected_idx % 2
