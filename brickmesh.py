@@ -248,6 +248,7 @@ class BrickMeshApp:
         self.preset_popup = False
         self.status_popup = False
         self.trace_popup = None
+        self.contact_menu = None
         self.xiao_status = {"name": "--", "freq": "--", "bw": "--", "sf": "--", "cr": "--", "tx": "--", "key": "--"}
         self.flash_popup = None
 
@@ -1403,6 +1404,38 @@ class BrickMeshApp:
         if self.trace_popup is not None:
             self.trace_popup = None
             return
+        if self.contact_menu is not None:
+            cm = self.contact_menu
+            self.contact_menu = None
+            act = cm["idx"] % 6
+            nm, tid = cm["name"], cm["id"]
+            if act == 0:  # Open Chat / DM
+                self.chat_target = (nm, tid)
+                if nm not in self.chat_channels:
+                    self.chat_channels.append(nm)
+                self.unread_dm.pop(nm, None)
+                self.tab_idx = 1
+                self.focus = "content"
+                self.selected_idx = 0
+            elif act == 1:  # Traceroute
+                self.run_in_thread(self.run_traceroute, nm, tid)
+            elif act == 2:  # Show on Map
+                if nm in self.node_coords:
+                    self.map_lat, self.map_lon = self.node_coords[nm]
+                    self.tab_idx = 3
+                    self.run_in_thread(self.download_map_tile, False)
+                else:
+                    self.log(f"No GPS coords for {nm}")
+            elif act == 3:  # Login to Room
+                self.chat_target = (nm, tid)
+                self.osk_mode = "room_pw"
+                self.draft_text = ""
+                self.osk_open = True
+            elif act == 4:  # Reset Path
+                if self.mc is not None:
+                    asyncio.run_coroutine_threadsafe(self.mc.commands.reset_path(tid), self._loop)
+                    self.log(f"Path reset: {nm}")
+            return
         if self.status_popup:
             self.status_popup = False
             return
@@ -1630,6 +1663,10 @@ class BrickMeshApp:
         if self.status_popup:
             self.status_popup = False
             return
+        if self.contact_menu is not None:
+            if dy != 0:
+                self.contact_menu["idx"] = (self.contact_menu["idx"] + dy) % 6
+            return
         if self.preset_popup:
             if dy != 0:
                 self.preset_idx = (self.preset_idx + dy) % len(RADIO_PRESETS)
@@ -1703,7 +1740,9 @@ class BrickMeshApp:
                 if event.button == 5:  # A (Trimui Brick Knulli)
                     self.handle_action()
                 elif event.button == 4:  # B (Trimui Brick Knulli)
-                    if self.trace_popup is not None:
+                    if self.contact_menu is not None:
+                        self.contact_menu = None
+                    elif self.trace_popup is not None:
                         self.trace_popup = None
                     elif self.status_popup:
                         self.status_popup = False
@@ -1721,6 +1760,22 @@ class BrickMeshApp:
                     self.osk_shift = not self.osk_shift
                 elif event.button == 7 and self.osk_open:  # Y in OSK -> Space
                     self.draft_text += " "
+                elif event.button == 7 and (
+                    (self.tab_idx == 1 and self.focus == "nicklist") or self.tab_idx == 2
+                ):  # Y -> Contact Context Menu
+                    if self.contact_menu is not None:
+                        self.contact_menu = None
+                    else:
+                        if self.tab_idx == 1:
+                            n_items = ["#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
+                            idx_n = self.nick_idx % len(n_items)
+                        else:
+                            t_items = ["Channel 0: Public"] + self.nodes_list + ["Refresh", "Import", "Export"]
+                            idx_n = self.selected_idx % len(t_items)
+                        if 1 <= idx_n <= len(self.nodes_list):
+                            entry = self.nodes_list[idx_n - 1]
+                            nm, tid = self.node_targets.get(entry, (entry, entry))
+                            self.contact_menu = {"name": nm, "id": tid, "idx": 0}
                 elif event.button in (6, 7) and self.tab_idx == 1:  # X/Y in Chat -> Cycle mIRC windows
                     step = 1 if event.button == 6 else -1
                     cur = self.chat_target[0] if self.chat_target else "#Public"
@@ -2173,6 +2228,30 @@ class BrickMeshApp:
             fill_w = int(bar_w * max(0.0, min(100.0, self.flash_popup["pct"])) / 100.0)
             if fill_w > 0:
                 pygame.draw.rect(self.screen, ACCENT_COLOR, (px + 20, py + 104, fill_w, 24), border_radius=4)
+        if self.contact_menu is not None:
+            pw, ph = 420, 260
+            px, py = (w - pw) // 2, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, proto_col, (px, py, pw, ph), 2, border_radius=10)
+            self.screen.blit(self.font_md.render(self.contact_menu["name"][:26], True, proto_col), (px + 18, py + 14))
+            cm_items = [
+                "Open Chat / DM",
+                "Traceroute (Path Discovery)",
+                "Show on Map",
+                "Login to Room (Password)...",
+                "Reset Routing Path",
+                "Close",
+            ]
+            cy = py + 52
+            for idx, lbl in enumerate(cm_items):
+                sel_c = idx == (self.contact_menu["idx"] % len(cm_items))
+                if sel_c:
+                    pygame.draw.rect(self.screen, proto_col, (px + 14, cy - 3, pw - 28, 28), border_radius=6)
+                    col = BG_COLOR
+                else:
+                    col = TEXT_COLOR
+                self.screen.blit(self.font_sm.render(lbl, True, col), (px + 22, cy + 2))
+                cy += 32
         if self.trace_popup is not None:
             pw, ph = 560, 170
             px, py = (w - pw) // 2, (h - ph) // 2
@@ -2232,7 +2311,7 @@ class BrickMeshApp:
         adv_s = f"{int(time.monotonic() - self.last_advert_ts)}s" if self.last_advert_ts else "--"
         rx_s = f"{int(time.monotonic() - self.last_rx_ts)}s" if self.last_rx_ts else "--"
         if self.tab_idx == 1:
-            ctx_hint = "[Right] Contacts  [A] Open  [Sel] Trace  [Menu] Tabs" if self.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
+            ctx_hint = "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Tabs" if self.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
         elif self.tab_idx == 2:
             ctx_hint = "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
         elif self.tab_idx == 3:
