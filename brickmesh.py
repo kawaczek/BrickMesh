@@ -444,20 +444,21 @@ class BrickMeshApp:
                 if isinstance(c, dict):
                     pk = c.get("public_key", "")
                     nm = c.get("adv_name", pk[:8] if pk else "Node")
+                    dname = self._format_node_name(nm, c.get("type", 1))
                     ts = c.get("last_advert") or c.get("lastmod") or 0
                     seen = self._format_last_seen(ts)
                     plen = c.get("out_path_len", -1)
                     hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
-                    entry = f"{nm} ({pk[:6]}){hop_s} - {seen}" if pk else f"{nm}{hop_s} - {seen}"
-                    prefix = f"({pk[:6]})" if pk else nm
+                    entry = f"{dname} ({pk[:6]}){hop_s} - {seen}" if pk else f"{dname}{hop_s} - {seen}"
+                    prefix = f"({pk[:6]})" if pk else dname
                     self.nodes_list = [e for e in self.nodes_list if prefix not in e]
                     self.nodes_list.append(entry)
-                    self.node_targets[entry] = (nm, pk or entry)
-                    self.log(f"Node: {nm} ({seen})")
+                    self.node_targets[entry] = (dname, pk or entry)
+                    self.log(f"Node: {dname} ({seen})")
                     lat = c.get("adv_lat", 0.0)
                     lon = c.get("adv_lon", 0.0)
                     if lat and lon and abs(lat) > 0.01:
-                        self.node_coords[nm] = (float(lat), float(lon))
+                        self.node_coords[dname] = (float(lat), float(lon))
                         if len(self.node_coords) == 1 and self.self_lat is None:
                             self.map_lat, self.map_lon = float(lat), float(lon)
 
@@ -879,6 +880,19 @@ class BrickMeshApp:
         self.log("Dependencies installed in lib/!")
 
     @staticmethod
+    def _format_node_name(nm, ctype=1):
+        """Prefix Room Servers with # and Repeaters with - (mIRC style)."""
+        try:
+            t = int(ctype)
+        except Exception:
+            t = 1
+        if t == 3:
+            return nm if nm.startswith("#") else f"#{nm}"
+        if t == 2:
+            return nm if nm.startswith("-") else f"-{nm}"
+        return nm
+
+    @staticmethod
     def _format_last_seen(ts):
         """Format Unix timestamp into a compact last-seen label."""
         if not ts or ts <= 0:
@@ -913,12 +927,13 @@ class BrickMeshApp:
                 for k, v in contacts.items():
                     if isinstance(v, dict):
                         nm = v.get("adv_name", k[:8])
+                        dname = self._format_node_name(nm, v.get("type", 1))
                         ts = v.get("last_advert") or v.get("lastmod") or 0
                         seen = self._format_last_seen(ts)
                         plen = v.get("out_path_len", -1)
                         hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
-                        entry = f"{nm} ({k[:6]}){hop_s} - {seen}"
-                        rows.append((ts, entry, nm, k))
+                        entry = f"{dname} ({k[:6]}){hop_s} - {seen}"
+                        rows.append((ts, entry, dname, k))
                 rows.sort(key=lambda r: r[0], reverse=True)
                 self.nodes_list = [r[1] for r in rows]
                 for _, entry, nm, k in rows:
