@@ -1921,8 +1921,10 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 48), border_radius=10)
         pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 48), 1, border_radius=10)
         tab_labels = SHORT_TABS_PL if self.lang == "PL" else SHORT_TABS
-        title = self.font_md.render(f"BrickMesh  |  {tab_labels[self.tab_idx]}", True, proto_col)
+        title = self.font_md.render("BrickMesh", True, proto_col)
         self.screen.blit(title, (28, 22))
+        sig = self.font_sm.render(f"by kawak.pl  |  {tab_labels[self.tab_idx]}", True, MUTED_COLOR)
+        self.screen.blit(sig, (28 + title.get_width() + 10, 25))
 
         if self.busy:
             badge_txt, badge_col = "BUSY...", WARN_COLOR
