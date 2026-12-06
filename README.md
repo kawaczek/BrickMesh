@@ -6,6 +6,18 @@ Off-grid **MeshCore** & **Meshtastic** communicator, mIRC-style chat, GPS bearin
 
 ---
 
+## Screenshots
+
+| mIRC Chat & Contacts | Nodes & GPS Compass Radar |
+|---|---|
+| ![BrickMesh Chat](screenshots/chat.png) | ![BrickMesh Nodes](screenshots/nodes.png) |
+
+| Offline OSM Map (`z=6..19`) | About & Controls |
+|---|---|
+| ![BrickMesh Map](screenshots/map.png) | ![BrickMesh About](screenshots/about.png) |
+
+---
+
 ## 1. How It Works & What It Runs On
 
 - **Handheld:** Trimui Brick running **Knulli** (Linux `4.9.191`, AArch64, `/userdata` on exFAT) — runs directly from **PortMaster / Ports**.
