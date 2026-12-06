@@ -764,7 +764,7 @@ class BrickMeshApp:
         """Download or load cached 3x3 OSM tile grid centered on (map_lat, map_lon)."""
         import math
 
-        zooms = (self.map_zoom,) if not precache_zooms else sorted(set((9, 10, 11, 12, 13, self.map_zoom)))
+        zooms = (self.map_zoom,) if not precache_zooms else sorted(set((9, 10, 11, 12, 13, 14, 15, 16, self.map_zoom)))
         for z in zooms:
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
@@ -792,7 +792,7 @@ class BrickMeshApp:
             if z == self.map_zoom:
                 self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
                 self.map_surf = grid
-        self.log(f"Map cached z=9..13 (now z={self.map_zoom}, {len(self.node_coords)} nodes)")
+        self.log(f"Map cached z=9..16 (now z={self.map_zoom}, {len(self.node_coords)} nodes)")
 
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
@@ -1135,10 +1135,10 @@ class BrickMeshApp:
                     elif self.focus == "content":
                         self.focus = "sidebar"
                 elif event.button == 6 and self.tab_idx == 2:  # X -> Zoom In
-                    self.map_zoom = min(15, self.map_zoom + 1)
+                    self.map_zoom = min(17, self.map_zoom + 1)
                     self.run_in_thread(self.download_map_tile, False)
                 elif event.button == 7 and self.tab_idx == 2:  # Y -> Zoom Out
-                    self.map_zoom = max(7, self.map_zoom - 1)
+                    self.map_zoom = max(6, self.map_zoom - 1)
                     self.run_in_thread(self.download_map_tile, False)
                 elif event.button == 12:  # Menu button toggles tab menu
                     self.menu_open = not self.menu_open
