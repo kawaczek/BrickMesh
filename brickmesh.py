@@ -1751,24 +1751,52 @@ class BrickMeshApp:
         elif self.tab_idx == 2:  # Nodes & Contacts
             self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Map)", True, proto_col), (cx, y))
             y += 34
-            # Mini Node Radar Map on the right side
-            rx, ry, rr = w - 110, 175, 70
-            pygame.draw.circle(self.screen, BG_COLOR, (rx, ry), rr)
-            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr, 1)
-            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr // 2, 1)
-            pygame.draw.circle(self.screen, proto_col, (rx, ry), 5)
-            import math
-            for idx, node in enumerate(self.nodes_list[:8]):
-                ang = (idx * 2 * math.pi) / max(1, min(8, len(self.nodes_list)))
-                nx = int(rx + (rr - 16) * math.cos(ang))
-                ny = int(ry + (rr - 16) * math.sin(ang))
-                pygame.draw.circle(self.screen, WARN_COLOR, (nx, ny), 4)
             items = ["Channel 0: Public"] + self.nodes_list + [
                 "Refresh Nodes",
                 "Import Contacts (contacts_import.txt)",
                 "Export My Contact (my_contact.txt)",
             ]
             sel = self.selected_idx % len(items)
+            sel_nm = (
+                self.node_targets.get(items[sel], (items[sel], ""))[0]
+                if 1 <= sel <= len(self.nodes_list)
+                else None
+            )
+            # Geographic Compass Radar on the right side
+            rx, ry, rr = w - 110, 175, 70
+            pygame.draw.circle(self.screen, BG_COLOR, (rx, ry), rr)
+            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr, 1)
+            pygame.draw.circle(self.screen, CARD_BORDER, (rx, ry), rr // 2, 1)
+            self.screen.blit(self.font_sm.render("N", True, MUTED_COLOR), (rx - 5, ry - rr - 18))
+            pygame.draw.circle(self.screen, (77, 166, 255), (rx, ry), 5)
+            import math
+            clat = self.self_lat if self.self_lat is not None else self.map_lat
+            clon = self.self_lon if self.self_lon is not None else self.map_lon
+            dists = {
+                nm: haversine_km(clat, clon, nlat, nlon)
+                for nm, (nlat, nlon) in self.node_coords.items()
+            }
+            max_km = max([1.0] + [d * 1.15 for d in dists.values()])
+            sel_info = f"R={max_km:.1f}km ({len(dists)} GPS)"
+            for nm, (nlat, nlon) in self.node_coords.items():
+                d_km = dists[nm]
+                dlon = math.radians(nlon - clon)
+                la1, la2 = math.radians(clat), math.radians(nlat)
+                yb = math.sin(dlon) * math.cos(la2)
+                xb = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlon)
+                brg = math.atan2(yb, xb)
+                rpx = min(rr - 8, (d_km / max_km) * (rr - 8))
+                nx = int(rx + rpx * math.sin(brg))
+                ny = int(ry - rpx * math.cos(brg))
+                is_cur = nm == sel_nm
+                if is_cur:
+                    pygame.draw.line(self.screen, proto_col, (rx, ry), (nx, ny), 2)
+                    pygame.draw.circle(self.screen, proto_col, (nx, ny), 6)
+                    deg = int((math.degrees(brg) + 360) % 360)
+                    sel_info = f"{d_km:.1f}km {deg}°"
+                else:
+                    pygame.draw.circle(self.screen, WARN_COLOR, (nx, ny), 4)
+            self.screen.blit(self.font_sm.render(sel_info, True, TEXT_COLOR), (rx - rr, ry + rr + 8))
             max_rows = 10
             start = max(0, min(sel - max_rows + 1, len(items) - max_rows))
             list_w = content_w - 180
