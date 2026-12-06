@@ -226,6 +226,7 @@ class BrickMeshApp:
         self.menu_idx = 0
         self.preset_popup = False
         self.status_popup = False
+        self.trace_popup = None
         self.xiao_status = {"name": "--", "freq": "--", "bw": "--", "sf": "--", "cr": "--", "tx": "--", "key": "--"}
         self.flash_popup = None
 
@@ -1095,6 +1096,101 @@ class BrickMeshApp:
         self._map_loading = False
         self.log(f"MBTiles ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
+    def run_traceroute(self, target_name, target_id):
+        """Run MeshCore Path Discovery (traceroute) to a selected node."""
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+        self.log(f"Traceroute -> {target_name}...")
+
+        async def _trace():
+            res = await self.mc.commands.send_path_discovery_sync(target_id, timeout=12)
+            if res is None or not isinstance(getattr(res, "payload", None), dict):
+                self.trace_popup = [f"Traceroute: {target_name}", "No path response (timeout)."]
+                self.log(f"Traceroute timeout: {target_name}")
+                return
+            pl = res.payload
+            def _fmt_path(hex_p, hlen):
+                if not hex_p:
+                    return "Direct (0 hops)"
+                step = max(2, int(hlen or 1) * 2)
+                hops = [hex_p[i : i + step] for i in range(0, len(hex_p), step)]
+                names = []
+                for h in hops:
+                    found = h
+                    for _e, (nm, tid) in self.node_targets.items():
+                        if isinstance(tid, str) and tid.lower().startswith(h.lower()):
+                            found = f"{nm}({h})"
+                            break
+                    names.append(found)
+                return " -> ".join(names)
+
+            out_s = _fmt_path(pl.get("out_path", ""), pl.get("out_path_hash_len", 1))
+            in_s = _fmt_path(pl.get("in_path", ""), pl.get("in_path_hash_len", 1))
+            self.trace_popup = [
+                f"Traceroute: {target_name}",
+                f"OUT ({pl.get('out_path_len', 0)}h): {out_s}",
+                f"IN  ({pl.get('in_path_len', 0)}h): {in_s}",
+            ]
+            self.rssi_history.append(f"Trace {target_name}: {out_s}")
+            self.log(f"Trace OK: {out_s}")
+
+        asyncio.run_coroutine_threadsafe(_trace(), self._loop).result(timeout=16)
+
+    def import_contacts_file(self):
+        """Import contacts from contacts_import.txt (Name,hex_key per line)."""
+        imp_path = os.path.join(APP_DIR, "contacts_import.txt")
+        if not os.path.exists(imp_path):
+            with open(imp_path, "w", encoding="utf-8") as f:
+                f.write("# Format: Name,64char_hex_public_key\n")
+            self.log("Created empty contacts_import.txt")
+            return
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+        added = 0
+        with open(imp_path, "r", encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
+
+        async def _imp():
+            nonlocal added
+            for ln in lines:
+                parts = [p.strip() for p in ln.replace(";", ",").split(",")]
+                if len(parts) == 2 and len(parts[1]) >= 64:
+                    nm, pk = parts[0][:31], parts[1][:64].lower()
+                    c = {
+                        "public_key": pk,
+                        "type": 1,
+                        "flags": 0,
+                        "out_path_len": 255,
+                        "out_path_hash_mode": 0,
+                        "out_path": "",
+                        "adv_name": nm,
+                        "last_advert": 0,
+                        "adv_lat": 0.0,
+                        "adv_lon": 0.0,
+                    }
+                    await self.mc.commands.add_contact(c)
+                    added += 1
+
+        asyncio.run_coroutine_threadsafe(_imp(), self._loop).result(timeout=15)
+        self.log(f"Imported {added} contacts from contacts_import.txt")
+        if added:
+            self.refresh_nodes()
+
+    def export_my_contact(self):
+        """Export local XIAO name and public key to my_contact.txt."""
+        if self.mc is None or not isinstance(getattr(self.mc, "self_info", None), dict):
+            self.log("Connect to MeshCore first!")
+            return
+        info = self.mc.self_info
+        nm = info.get("name", "BrickMesh")
+        pk = info.get("public_key", "")
+        out_path = os.path.join(APP_DIR, "my_contact.txt")
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(f"{nm},{pk}\n")
+        self.log(f"Exported to my_contact.txt ({nm})")
+
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
         if self.mc is None:
@@ -1176,6 +1272,9 @@ class BrickMeshApp:
 
     def handle_action(self):
         """Handle A / Enter button press."""
+        if self.trace_popup is not None:
+            self.trace_popup = None
+            return
         if self.status_popup:
             self.status_popup = False
             return
@@ -1254,7 +1353,7 @@ class BrickMeshApp:
             else:
                 self.send_mesh_message(QUICK_MESSAGES[sel - 2])
         elif self.tab_idx == 2:  # Nodes & Contacts
-            total = len(self.nodes_list) + 2
+            total = len(self.nodes_list) + 4
             sel = self.selected_idx % total
             if sel == 0:
                 self.chat_target = None
@@ -1268,8 +1367,12 @@ class BrickMeshApp:
                 self.tab_idx = 1
                 self.selected_idx = 0
                 self.log(f"DM target: {self.chat_target[0]}")
-            else:
+            elif sel == len(self.nodes_list) + 1:
                 self.run_in_thread(self.refresh_nodes)
+            elif sel == len(self.nodes_list) + 2:
+                self.run_in_thread(self.import_contacts_file)
+            else:
+                self.run_in_thread(self.export_my_contact)
         elif self.tab_idx == 3:  # Offline Map
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
@@ -1339,14 +1442,19 @@ class BrickMeshApp:
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
         elif self.tab_idx == 5:  # Flash & Range
-            total = 2 + len(self.catalog)
+            total = 3 + len(self.catalog)
             sel = self.selected_idx % total
             if sel == 0:
                 self.run_in_thread(self.run_range_ping)
             elif sel == 1:
+                if self.chat_target is not None:
+                    self.run_in_thread(self.run_traceroute, self.chat_target[0], self.chat_target[1])
+                else:
+                    self.log("Select a node in Nodes tab first!")
+            elif sel == 2:
                 self.run_in_thread(self.refresh_github_catalog)
             elif self.catalog:
-                item = self.catalog[sel - 2]
+                item = self.catalog[sel - 3]
                 self.run_in_thread(self.download_and_flash, item)
 
     def handle_nav(self, dx, dy):
@@ -1425,7 +1533,9 @@ class BrickMeshApp:
                 if event.button == 5:  # A (Trimui Brick Knulli)
                     self.handle_action()
                 elif event.button == 4:  # B (Trimui Brick Knulli)
-                    if self.status_popup:
+                    if self.trace_popup is not None:
+                        self.trace_popup = None
+                    elif self.status_popup:
                         self.status_popup = False
                     elif self.flash_popup is not None:
                         self.flash_popup = None
@@ -1438,8 +1548,10 @@ class BrickMeshApp:
                 elif event.button == 6 and self.tab_idx == 2:  # X -> Refresh Nodes
                     self.run_in_thread(self.refresh_nodes)
                 elif event.button == 7 and self.tab_idx == 2:  # Y -> Show node on Map
-                    if 1 <= (self.selected_idx % (len(self.nodes_list) + 2)) <= len(self.nodes_list):
-                        entry = self.nodes_list[(self.selected_idx % (len(self.nodes_list) + 2)) - 1]
+                    total = len(self.nodes_list) + 4
+                    idx_n = self.selected_idx % total
+                    if 1 <= idx_n <= len(self.nodes_list):
+                        entry = self.nodes_list[idx_n - 1]
                         nm, _ = self.node_targets.get(entry, (entry, entry))
                         if nm in self.node_coords:
                             self.map_lat, self.map_lon = self.node_coords[nm]
@@ -1447,6 +1559,13 @@ class BrickMeshApp:
                             self.run_in_thread(self.download_map_tile, False)
                         else:
                             self.log(f"No GPS coords for {nm}")
+                elif event.button == 14 and self.tab_idx == 2:  # Select -> Traceroute selected node
+                    total = len(self.nodes_list) + 4
+                    idx_n = self.selected_idx % total
+                    if 1 <= idx_n <= len(self.nodes_list):
+                        entry = self.nodes_list[idx_n - 1]
+                        nm, tid = self.node_targets.get(entry, (entry, entry))
+                        self.run_in_thread(self.run_traceroute, nm, tid)
                 elif event.button == 6 and self.tab_idx == 3:  # X -> Zoom In
                     self.map_zoom = min(19, self.map_zoom + 1)
                     self.run_in_thread(self.download_map_tile, False)
@@ -1613,7 +1732,11 @@ class BrickMeshApp:
                 nx = int(rx + (rr - 16) * math.cos(ang))
                 ny = int(ry + (rr - 16) * math.sin(ang))
                 pygame.draw.circle(self.screen, WARN_COLOR, (nx, ny), 4)
-            items = ["Channel 0: Public"] + self.nodes_list + ["Refresh Nodes"]
+            items = ["Channel 0: Public"] + self.nodes_list + [
+                "Refresh Nodes",
+                "Import Contacts (contacts_import.txt)",
+                "Export My Contact (my_contact.txt)",
+            ]
             sel = self.selected_idx % len(items)
             max_rows = 10
             start = max(0, min(sel - max_rows + 1, len(items) - max_rows))
@@ -1726,8 +1849,10 @@ class BrickMeshApp:
         elif self.tab_idx == 5:  # Flash & Range
             self.screen.blit(self.font_md.render("Flash XIAO & Range Test", True, proto_col), (cx, y))
             y += 32
+            tr_lbl = f"Traceroute -> {self.chat_target[0]}" if self.chat_target else "Traceroute (select node first)"
             entries = [
                 "Range Test: Ping & Measure RSSI/SNR",
+                tr_lbl,
                 "[Wi-Fi] Refresh GitHub Firmware List",
             ] + [
                 f"Flash: {item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
@@ -1743,8 +1868,8 @@ class BrickMeshApp:
                     color = proto_col if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(label[:56], True, color), (cx, y))
                 y += 27
-            if sel >= 2 and self.catalog:
-                desc = get_role_description(self.catalog[sel - 2]["name"])
+            if sel >= 3 and self.catalog:
+                desc = get_role_description(self.catalog[sel - 3]["name"])
                 self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 6))
                 y += 26
             for line in self.rssi_history[-4:]:
@@ -1771,6 +1896,17 @@ class BrickMeshApp:
             fill_w = int(bar_w * max(0.0, min(100.0, self.flash_popup["pct"])) / 100.0)
             if fill_w > 0:
                 pygame.draw.rect(self.screen, ACCENT_COLOR, (px + 20, py + 104, fill_w, 24), border_radius=4)
+        if self.trace_popup is not None:
+            pw, ph = 560, 170
+            px, py = (w - pw) // 2, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, proto_col, (px, py, pw, ph), 2, border_radius=10)
+            ty = py + 18
+            for i, ln in enumerate(self.trace_popup):
+                col = proto_col if i == 0 else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(ln[:54], True, col), (px + 20, ty))
+                ty += 34
+            self.screen.blit(self.font_sm.render("[A/B] Close", True, MUTED_COLOR), (px + 20, py + ph - 32))
         if self.status_popup:
             pw, ph = 520, 230
             px, py = (w - pw) // 2, (h - ph) // 2
@@ -1821,7 +1957,7 @@ class BrickMeshApp:
         if self.focus == "sidebar":
             ctx_hint = "[D-Pad] Tab  [A/Right] Open  [Menu] QuickJump  [Sel+Start] Exit"
         elif self.tab_idx == 2:
-            ctx_hint = "[A] Chat DM  [X] Refresh  [Y] Show on Map  [B] Back"
+            ctx_hint = "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
         elif self.tab_idx == 3:
             ctx_hint = "[A] Pre-cache  [X/Y] Zoom  [D-Pad] Pan  [B] Back"
         else:
