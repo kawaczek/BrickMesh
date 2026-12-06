@@ -56,13 +56,21 @@ QUICK_MESSAGES = [
     "Copy? (RSSI/SNR)",
     "Heading back",
 ]
-OSK_ROWS = [
+OSK_ROWS_LOWER = [
     list("1234567890"),
-    list("QWERTYUIOP"),
-    list("ASDFGHJKL_"),
-    list("ZXCVBNM.,!"),
-    ["SPACE", "DEL", "SEND", "CLOSE"],
+    list("qwertyuiop"),
+    list("asdfghjkl_"),
+    list("zxcvbnm.,/"),
+    ["SHIFT", "SPACE", "DEL", "SEND", "CLOSE"],
 ]
+OSK_ROWS_UPPER = [
+    list("!@#$%^&*()"),
+    list("QWERTYUIOP"),
+    list("ASDFGHJKL-"),
+    list("ZXCVBNM?:+"),
+    ["shift", "SPACE", "DEL", "SEND", "CLOSE"],
+]
+OSK_ROWS = OSK_ROWS_LOWER
 GITHUB_REPOS = [
     "meshcore-dev/MeshCore",
     "Sukecz/MeshCore-XIAO-S3-Wio-BLE-Companion-Battery",
@@ -187,6 +195,8 @@ class BrickMeshApp:
         self.status_line = "Ready. Connect XIAO via USB-C or BLE."
         self.logs = ["BrickMesh initialized."]
         self.messages = self._load_chat_history()
+        self.chat_buffers = {"#Public": list(self.messages)}
+        self.chat_channels = ["#Public"]
         self.catalog = load_catalog()
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
@@ -227,6 +237,7 @@ class BrickMeshApp:
 
         # On-screen keyboard & tab menu state
         self.osk_open = False
+        self.osk_shift = False
         self.osk_mode = "msg"
         self.osk_row = 0
         self.osk_col = 0
@@ -408,11 +419,17 @@ class BrickMeshApp:
                 snr_s = f" ({snr:+.1f}dB)" if snr is not None else ""
                 if isinstance(p, dict) and (p.get("type") == "PRIV" or "pubkey_prefix" in p):
                     sender = _resolve_sender(p.get("pubkey_prefix", ""))
-                    line = f"[DM {sender}{snr_s}] {txt}"
+                    ts_s = time.strftime("%H:%M")
+                    line = f"[{ts_s}] <{sender}{snr_s}> {txt}"
+                    if sender not in self.chat_channels:
+                        self.chat_channels.append(sender)
+                    self.chat_buffers.setdefault(sender, []).append(line)
                     if not (self.tab_idx == 1 and self.chat_target and self.chat_target[0] == sender):
                         self.unread_dm[sender] = self.unread_dm.get(sender, 0) + 1
                 else:
-                    line = f"[Pub{snr_s}] {txt}"
+                    ts_s = time.strftime("%H:%M")
+                    line = f"[{ts_s}{snr_s}] {txt}"
+                    self.chat_buffers.setdefault("#Public", []).append(line)
                 self.messages.append(line)
                 self._save_chat_history()
 
@@ -504,26 +521,56 @@ class BrickMeshApp:
 
         asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
 
+    def _append_chat_line(self, chan, line):
+        """Append a line to a specific mIRC channel buffer and global history."""
+        if chan not in self.chat_channels:
+            self.chat_channels.append(chan)
+        buf = self.chat_buffers.setdefault(chan, [])
+        buf.append(line)
+        if len(buf) > 100:
+            self.chat_buffers[chan] = buf[-100:]
+        self.messages.append(line)
+        self._save_chat_history()
+
     def send_mesh_message(self, text):
-        """Send a message via active MeshCore or Meshtastic session."""
-        if not text.strip():
+        """Send a MeshCore/Meshtastic message or handle mIRC slash commands."""
+        raw = text.strip()
+        if not raw:
             return
-        self.messages.append(f"[Me] {text}")
-        if not text.strip():
+        chan = self.chat_target[0] if self.chat_target else "#Public"
+        if raw.startswith("/"):
+            parts = raw.split(" ", 1)
+            cmd = parts[0].lower()
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            if cmd == "/advert":
+                self.run_in_thread(self.apply_config_action, 2)
+                self._append_chat_line(chan, f"* [{time.strftime('%H:%M')}] Sent Flood Advert")
+            elif cmd == "/ping":
+                self.run_in_thread(self.run_range_ping)
+                self._append_chat_line(chan, f"* [{time.strftime('%H:%M')}] Range ping started")
+            elif cmd == "/trace" and self.chat_target:
+                self.run_in_thread(self.run_traceroute, self.chat_target[0], self.chat_target[1])
+            elif cmd == "/login" and self.chat_target:
+                self.run_in_thread(self.login_room, self.chat_target[0], self.chat_target[1], arg)
+            elif cmd == "/clear":
+                self.chat_buffers[chan] = []
+            else:
+                self._append_chat_line(chan, f"* Unknown cmd: {cmd}")
             return
+        ts_s = time.strftime("%H:%M")
         if self.protocol == "Meshtastic":
             if self.mt is None:
                 self.log("Not connected to Meshtastic! Press Connect first.")
                 return
             if self.chat_target is not None:
                 target_name, target_id = self.chat_target
-                self.mt.sendText(text, destinationId=target_id)
-                self.messages.append(f"[DM -> {target_name}] {text}")
-                self.log(f"DM -> {target_name}: {text}")
+                self.mt.sendText(raw, destinationId=target_id)
+                self._append_chat_line(target_name, f"[{ts_s}] <You> {raw}")
+                self.log(f"DM -> {target_name}: {raw}")
             else:
-                self.mt.sendText(text)
-                self.messages.append(f"[Pub] {text}")
-                self.log(f"Sent (Meshtastic): {text}")
+                self.mt.sendText(raw)
+                self._append_chat_line("#Public", f"[{ts_s}] <You> {raw}")
+                self.log(f"Sent (Meshtastic): {raw}")
             return
         if self.mc is None:
             self.log("Not connected! Press Connect first.")
@@ -534,16 +581,15 @@ class BrickMeshApp:
         async def _send():
             if target is not None:
                 target_name, target_id = target
-                await self.mc.commands.send_msg(target_id, text)
-                self.messages.append(f"[DM -> {target_name}] {text}")
-                self.log(f"DM -> {target_name}: {text}")
+                await self.mc.commands.send_msg(target_id, raw)
+                self._append_chat_line(target_name, f"[{ts_s}] <You> {raw}")
+                self.log(f"DM -> {target_name}: {raw}")
             else:
-                await self.mc.commands.send_chan_msg(0, text)
-                self.messages.append(f"[Pub] {text}")
-                self.log(f"Sent: {text}")
+                await self.mc.commands.send_chan_msg(0, raw)
+                self._append_chat_line("#Public", f"[{ts_s}] <You> {raw}")
+                self.log(f"Sent: {raw}")
 
         asyncio.run_coroutine_threadsafe(_send(), self._loop)
-        self._save_chat_history()
 
     @staticmethod
     def _load_chat_history():
@@ -1283,7 +1329,11 @@ class BrickMeshApp:
 
     def handle_osk_action(self):
         """Handle A/Enter press inside the on-screen keyboard."""
-        key = OSK_ROWS[self.osk_row][self.osk_col]
+        rows = OSK_ROWS_UPPER if self.osk_shift else OSK_ROWS_LOWER
+        key = rows[self.osk_row][self.osk_col]
+        if key in ("SHIFT", "shift"):
+            self.osk_shift = not self.osk_shift
+            return
         if key == "SPACE":
             self.draft_text += " "
         elif key == "DEL":
@@ -1414,10 +1464,13 @@ class BrickMeshApp:
             elif sel <= len(self.nodes_list):
                 entry = self.nodes_list[sel - 1]
                 self.chat_target = self.node_targets.get(entry, (entry, entry))
-                self.unread_dm.pop(self.chat_target[0], None)
+                nm = self.chat_target[0]
+                if nm not in self.chat_channels:
+                    self.chat_channels.append(nm)
+                self.unread_dm.pop(nm, None)
                 self.tab_idx = 1
                 self.selected_idx = 0
-                self.log(f"DM target: {self.chat_target[0]}")
+                self.log(f"DM target: {nm}")
             elif sel == len(self.nodes_list) + 1:
                 self.run_in_thread(self.refresh_nodes)
             elif sel == len(self.nodes_list) + 2:
@@ -1529,11 +1582,12 @@ class BrickMeshApp:
                 self.menu_idx = (self.menu_idx + dy) % len(TABS)
             return
         if self.osk_open:
+            rows = OSK_ROWS_UPPER if self.osk_shift else OSK_ROWS_LOWER
             if dy != 0:
-                self.osk_row = (self.osk_row + dy) % len(OSK_ROWS)
-                self.osk_col = min(self.osk_col, len(OSK_ROWS[self.osk_row]) - 1)
+                self.osk_row = (self.osk_row + dy) % len(rows)
+                self.osk_col = min(self.osk_col, len(rows[self.osk_row]) - 1)
             if dx != 0:
-                self.osk_col = (self.osk_col + dx) % len(OSK_ROWS[self.osk_row])
+                self.osk_col = (self.osk_col + dx) % len(rows[self.osk_row])
             return
 
         if self.focus == "sidebar":
@@ -1603,6 +1657,24 @@ class BrickMeshApp:
                         self.draft_text = self.draft_text[:-1]
                     elif self.focus == "content":
                         self.focus = "sidebar"
+                elif event.button == 6 and self.osk_open:  # X in OSK -> Shift
+                    self.osk_shift = not self.osk_shift
+                elif event.button == 7 and self.osk_open:  # Y in OSK -> Space
+                    self.draft_text += " "
+                elif event.button in (6, 7) and self.tab_idx == 1:  # X/Y in Chat -> Cycle mIRC windows
+                    step = 1 if event.button == 6 else -1
+                    cur = self.chat_target[0] if self.chat_target else "#Public"
+                    if cur not in self.chat_channels:
+                        self.chat_channels.append(cur)
+                    nxt = self.chat_channels[(self.chat_channels.index(cur) + step) % len(self.chat_channels)]
+                    if nxt == "#Public":
+                        self.chat_target = None
+                    else:
+                        for _e, (nm, tid) in self.node_targets.items():
+                            if nm == nxt:
+                                self.chat_target = (nm, tid)
+                                break
+                    self.unread_dm.pop(nxt, None)
                 elif event.button == 6 and self.tab_idx == 2:  # X -> Refresh Nodes
                     self.run_in_thread(self.refresh_nodes)
                 elif event.button == 7 and self.tab_idx == 2:  # Y -> Show node on Map
@@ -1644,34 +1716,35 @@ class BrickMeshApp:
                     self.set_manual_location(self.map_lat, self.map_lon)
 
     def draw_osk(self, w, h):
-        """Draw modern keycap on-screen keyboard overlay."""
-        ow, oh = w - 60, 290
-        ox, oy = 30, h - oh - 76
+        """Draw crisp, readable keycap on-screen keyboard overlay with Shift."""
+        ow, oh = w - 36, 336
+        ox, oy = 18, h - oh - 72
         pygame.draw.rect(self.screen, PANEL_COLOR, (ox, oy, ow, oh), border_radius=12)
         pygame.draw.rect(self.screen, ACCENT_COLOR, (ox, oy, ow, oh), 2, border_radius=12)
 
         # Input box
-        pygame.draw.rect(self.screen, BG_COLOR, (ox + 16, oy + 14, ow - 32, 38), border_radius=8)
-        pygame.draw.rect(self.screen, CARD_BORDER, (ox + 16, oy + 14, ow - 32, 38), 1, border_radius=8)
-        draft_surf = self.font_md.render(f"> {self.draft_text}_", True, TEXT_COLOR)
-        self.screen.blit(draft_surf, (ox + 26, oy + 22))
+        pygame.draw.rect(self.screen, BG_COLOR, (ox + 14, oy + 12, ow - 28, 44), border_radius=8)
+        pygame.draw.rect(self.screen, CARD_BORDER, (ox + 14, oy + 12, ow - 28, 44), 1, border_radius=8)
+        draft_surf = self.font_md.render(f"> {self.draft_text[-36:]}_", True, TEXT_COLOR)
+        self.screen.blit(draft_surf, (ox + 24, oy + 22))
 
-        y = oy + 64
-        for r_idx, row in enumerate(OSK_ROWS):
-            x = ox + 18
+        rows = OSK_ROWS_UPPER if self.osk_shift else OSK_ROWS_LOWER
+        y = oy + 68
+        for r_idx, row in enumerate(rows):
+            x = ox + 16
+            is_action_row = r_idx == len(rows) - 1
             for c_idx, key in enumerate(row):
                 selected = r_idx == self.osk_row and c_idx == self.osk_col
-                kw = max(44, len(key) * 14 + 22)
-                kh = 36
-                bg = ACCENT_COLOR if selected else BG_COLOR
+                kw = max(108, len(key) * 16 + 34) if is_action_row else max(60, (ow - 124) // 10)
+                kh = 44
+                bg = ACCENT_COLOR if selected else (CARD_BORDER if (key in ("SHIFT", "shift") and self.osk_shift) else BG_COLOR)
                 fg = BG_COLOR if selected else TEXT_COLOR
-                pygame.draw.rect(self.screen, bg, (x, y, kw, kh), border_radius=6)
-                if not selected:
-                    pygame.draw.rect(self.screen, CARD_BORDER, (x, y, kw, kh), 1, border_radius=6)
-                surf = self.font_sm.render(key, True, fg)
-                self.screen.blit(surf, (x + (kw - surf.get_width()) // 2, y + 8))
+                pygame.draw.rect(self.screen, bg, (x, y, kw, kh), border_radius=7)
+                pygame.draw.rect(self.screen, TEXT_COLOR if selected else CARD_BORDER, (x, y, kw, kh), 2 if selected else 1, border_radius=7)
+                surf = self.font_md.render(key, True, fg)
+                self.screen.blit(surf, (x + (kw - surf.get_width()) // 2, y + (kh - surf.get_height()) // 2))
                 x += kw + 8
-            y += 42
+            y += 52
 
     def draw(self):
         """Render the current tab and status bar."""
@@ -1758,27 +1831,47 @@ class BrickMeshApp:
             y += 24
             st = self.xiao_status
             self.screen.blit(self.font_sm.render(f"XIAO: {st['name']} | {st['freq']} | TX {st['tx']}", True, MUTED_COLOR), (cx, y))
-        elif self.tab_idx == 1:  # Mesh Chat
-            target_lbl = f"To: {self.chat_target[0]} (DM)" if self.chat_target else "To: Channel 0 (Public)"
-            self.screen.blit(self.font_md.render(target_lbl, True, proto_col), (cx, y))
+        elif self.tab_idx == 1:  # mIRC-style Mesh Chat
+            cur_chan = self.chat_target[0] if self.chat_target else "#Public"
+            tx = cx
+            for ch_name in self.chat_channels[-4:]:
+                is_cur = ch_name == cur_chan
+                u = self.unread_dm.get(ch_name, 0)
+                lbl = f" {ch_name}{'*' if u else ''} "
+                csurf = self.font_sm.render(lbl, True, BG_COLOR if is_cur else (WARN_COLOR if u else MUTED_COLOR))
+                cw_t = csurf.get_width() + 6
+                pygame.draw.rect(self.screen, proto_col if is_cur else BG_COLOR, (tx - 2, y - 2, cw_t, 24), border_radius=5)
+                if not is_cur:
+                    pygame.draw.rect(self.screen, CARD_BORDER, (tx - 2, y - 2, cw_t, 24), 1, border_radius=5)
+                self.screen.blit(csurf, (tx + 1, y + 1))
+                tx += cw_t + 6
             y += 30
+            buf = self.chat_buffers.get(cur_chan, self.messages)
+            for msg in buf[-9:]:
+                if "<You>" in msg:
+                    mcol = proto_col
+                elif msg.startswith("* "):
+                    mcol = WARN_COLOR
+                else:
+                    mcol = TEXT_COLOR
+                self.screen.blit(self.font_sm.render(msg[:62], True, mcol), (cx, y))
+                y += 23
+            y = max(y + 6, h - 256)
             actions = ["Write Message (Keyboard)...", "Switch Target (Nodes)..."] + [
                 f"Quick: {m}" for m in QUICK_MESSAGES
             ]
             sel = self.selected_idx % len(actions)
             for idx, act in enumerate(actions):
+                if y > h - 98:
+                    break
                 is_sel = idx == sel and self.focus == "content"
                 if is_sel:
-                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 24), border_radius=6)
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 23), border_radius=6)
                     color = BG_COLOR
                 else:
-                    color = proto_col if idx == sel else TEXT_COLOR
+                    color = proto_col if idx == sel else MUTED_COLOR
                 self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
-                y += 26
-            y += 8
-            for msg in self.messages[-7:]:
-                self.screen.blit(self.font_sm.render(msg[:62], True, MUTED_COLOR), (cx, y))
-                y += 22
+                y += 24
         elif self.tab_idx == 2:  # Nodes & Contacts
             self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Map)", True, proto_col), (cx, y))
             y += 34
@@ -2054,6 +2147,8 @@ class BrickMeshApp:
         rx_s = f"{int(time.monotonic() - self.last_rx_ts)}s" if self.last_rx_ts else "--"
         if self.focus == "sidebar":
             ctx_hint = "[D-Pad] Tab  [A/Right] Open  [Menu] QuickJump  [Sel+Start] Exit"
+        elif self.tab_idx == 1:
+            ctx_hint = "[A] Send  [X/Y] Switch Win  [B] Back"
         elif self.tab_idx == 2:
             ctx_hint = "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
         elif self.tab_idx == 3:
