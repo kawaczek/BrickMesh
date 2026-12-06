@@ -1492,15 +1492,10 @@ class BrickMeshApp:
                 self.focus = "content"
                 self.selected_idx = 0
                 return
-            total = 1 + len(QUICK_MESSAGES)
-            sel = self.selected_idx % total
-            if sel == 0:
-                self.osk_mode = "msg"
-                self.osk_open = True
-                self.osk_row = 0
-                self.osk_col = 0
-            else:
-                self.send_mesh_message(QUICK_MESSAGES[sel - 1])
+            self.osk_mode = "msg"
+            self.osk_open = True
+            self.osk_row = 0
+            self.osk_col = 0
         elif self.tab_idx == 2:  # Nodes & Contacts
             total = len(self.nodes_list) + 4
             sel = self.selected_idx % total
@@ -1903,7 +1898,8 @@ class BrickMeshApp:
                 tx += cw_t + 6
             y += 30
             buf = self.chat_buffers.get(cur_chan, self.messages)
-            for msg in buf[-11:]:
+            max_lines = max(8, (h - 165 - y) // 23)
+            for msg in buf[-max_lines:]:
                 if "<You>" in msg:
                     mcol = proto_col
                 elif msg.startswith("* "):
@@ -1912,20 +1908,16 @@ class BrickMeshApp:
                     mcol = TEXT_COLOR
                 self.screen.blit(self.font_sm.render(msg[:64], True, mcol), (cx, y))
                 y += 23
-            y = max(y + 6, h - 224)
-            actions = ["Write Message (Keyboard)..."] + [f"Quick: {m}" for m in QUICK_MESSAGES]
-            sel = self.selected_idx % len(actions)
-            for idx, act in enumerate(actions):
-                if y > h - 98:
-                    break
-                is_sel = idx == sel and self.focus == "content"
-                if is_sel:
-                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, chat_w - 22, 23), border_radius=6)
-                    color = BG_COLOR
-                else:
-                    color = proto_col if idx == sel else MUTED_COLOR
-                self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
-                y += 24
+            iy = h - 110
+            is_sel = self.focus == "content"
+            if is_sel:
+                pygame.draw.rect(self.screen, proto_col, (cx - 6, iy - 4, chat_w - 22, 28), border_radius=6)
+                color = BG_COLOR
+            else:
+                pygame.draw.rect(self.screen, BG_COLOR, (cx - 6, iy - 4, chat_w - 22, 28), border_radius=6)
+                pygame.draw.rect(self.screen, CARD_BORDER, (cx - 6, iy - 4, chat_w - 22, 28), 1, border_radius=6)
+                color = TEXT_COLOR
+            self.screen.blit(self.font_sm.render("> Write Message ([A] Open Keyboard)...", True, color), (cx, iy))
 
             # Right-side mIRC Contacts / Nicklist
             ny = 82
