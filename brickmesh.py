@@ -171,8 +171,11 @@ class BrickMeshApp:
         self.protocol = _st.get("protocol", "MeshCore")
         self.nodes_list = []
         self.node_coords = {}
-        self.map_tile = None
-        self.map_tile_xy = None
+        self.map_surf = None
+        self.map_zoom = 11
+        self.map_lat = 52.731
+        self.map_lon = 15.228
+        self.map_origin_px = (0, 0)
         self.tiles_dir = os.path.join(APP_DIR, "tiles")
         os.makedirs(self.tiles_dir, exist_ok=True)
         self.rssi_history = []
@@ -374,6 +377,8 @@ class BrickMeshApp:
                     lon = c.get("adv_lon", 0.0)
                     if lat and lon and abs(lat) > 0.01:
                         self.node_coords[nm] = (float(lat), float(lon))
+                        if len(self.node_coords) == 1:
+                            self.map_lat, self.map_lon = float(lat), float(lon)
 
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
@@ -755,30 +760,35 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
-    def download_map_tile(self, zoom=10):
-        """Download or load cached OSM tile centered on known nodes."""
+    def download_map_tile(self):
+        """Download or load cached 3x3 OSM tile grid centered on (map_lat, map_lon)."""
         import math
 
-        if self.node_coords:
-            lats = [v[0] for v in self.node_coords.values()]
-            lons = [v[1] for v in self.node_coords.values()]
-            clat, clon = sum(lats) / len(lats), sum(lons) / len(lons)
-        else:
-            clat, clon = 52.731, 15.228
+        zoom = self.map_zoom
         n = 2 ** zoom
-        xf = (clon + 180.0) / 360.0 * n
-        yf = (1.0 - math.asinh(math.tan(math.radians(clat))) / math.pi) / 2.0 * n
-        xt, yt = int(xf), int(yf)
-        self.map_tile_xy = (zoom, xt, yt)
-        tile_path = os.path.join(self.tiles_dir, f"{zoom}_{xt}_{yt}.png")
-        if not os.path.exists(tile_path):
-            self.log(f"Downloading OSM tile {zoom}/{xt}/{yt}...")
-            url = f"https://tile.openstreetmap.org/{zoom}/{xt}/{yt}.png"
-            req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
-            with urllib.request.urlopen(req, timeout=8) as r, open(tile_path, "wb") as f:
-                f.write(r.read())
-        self.map_tile = pygame.image.load(tile_path)
-        self.log(f"Map ready (offline cached): {zoom}/{xt}/{yt}")
+        xf = (self.map_lon + 180.0) / 360.0 * n
+        yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
+        cx_t, cy_t = int(xf), int(yf)
+        grid = pygame.Surface((768, 768))
+        grid.fill(BG_COLOR)
+        self.log(f"Loading 3x3 OSM map (z={zoom})...")
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                xt, yt = cx_t + dx, cy_t + dy
+                tile_path = os.path.join(self.tiles_dir, f"{zoom}_{xt}_{yt}.png")
+                try:
+                    if not os.path.exists(tile_path):
+                        url = f"https://tile.openstreetmap.org/{zoom}/{xt}/{yt}.png"
+                        req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
+                        with urllib.request.urlopen(req, timeout=6) as r, open(tile_path, "wb") as f:
+                            f.write(r.read())
+                    tile_img = pygame.image.load(tile_path)
+                    grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
+                except Exception:
+                    pass
+        self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
+        self.map_surf = grid
+        self.log(f"Map ready (z={zoom}, {len(self.node_coords)} nodes)")
 
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
@@ -1071,6 +1081,12 @@ class BrickMeshApp:
                 self.focus = "content"
                 self.selected_idx = 0
         else:
+            if self.tab_idx == 2:
+                step = 180.0 / (2 ** self.map_zoom)
+                if dx != 0 or dy != 0:
+                    self.map_lon += dx * step
+                    self.map_lat -= dy * step
+                return
             if dx < 0:
                 self.focus = "sidebar"
             elif dy != 0:
@@ -1112,6 +1128,14 @@ class BrickMeshApp:
                         self.preset_popup = False
                     elif self.osk_open:
                         self.draft_text = self.draft_text[:-1]
+                    elif self.focus == "content":
+                        self.focus = "sidebar"
+                elif event.button == 6 and self.tab_idx == 2:  # X -> Zoom In
+                    self.map_zoom = min(15, self.map_zoom + 1)
+                    self.run_in_thread(self.download_map_tile)
+                elif event.button == 7 and self.tab_idx == 2:  # Y -> Zoom Out
+                    self.map_zoom = max(7, self.map_zoom - 1)
+                    self.run_in_thread(self.download_map_tile)
                 elif event.button == 12:  # Menu button toggles tab menu
                     self.menu_open = not self.menu_open
                     self.menu_idx = self.tab_idx
@@ -1258,24 +1282,41 @@ class BrickMeshApp:
                     self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (cx, y))
                     y += 24
         elif self.tab_idx == 2:
-            self.screen.blit(self.font_md.render("Offline Map ([A] Download/Load Tile)", True, proto_col), (cx, y))
-            y += 34
+            self.screen.blit(
+                self.font_sm.render(
+                    f"Map z={self.map_zoom} ([A] Load  [X/Y] Zoom  [D-Pad] Pan  [B] Back)", True, proto_col
+                ),
+                (cx, y),
+            )
+            y += 28
+            mw, mh = content_w - 28, h - y - 82
             mx, my = cx, y
-            pygame.draw.rect(self.screen, BG_COLOR, (mx, my, 256, 256), border_radius=6)
-            if self.map_tile is not None and self.map_tile_xy is not None:
-                self.screen.blit(self.map_tile, (mx, my))
-                zoom, xt, yt = self.map_tile_xy
-                n = 2 ** zoom
+            pygame.draw.rect(self.screen, BG_COLOR, (mx, my, mw, mh), border_radius=6)
+            if self.map_surf is not None:
                 import math
+                n = 2 ** self.map_zoom
+                cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
+                cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
+                ox, oy = self.map_origin_px
+                src_x = int(cpx - ox - mw // 2)
+                src_y = int(cpy - oy - mh // 2)
+                clip_prev = self.screen.get_clip()
+                self.screen.set_clip(pygame.Rect(mx, my, mw, mh))
+                self.screen.blit(self.map_surf, (mx - src_x, my - src_y))
                 for nm, (nlat, nlon) in self.node_coords.items():
-                    px = int(((nlon + 180.0) / 360.0 * n - xt) * 256)
-                    py = int(((1.0 - math.asinh(math.tan(math.radians(nlat))) / math.pi) / 2.0 * n - yt) * 256)
-                    if 0 <= px <= 256 and 0 <= py <= 256:
-                        pygame.draw.circle(self.screen, WARN_COLOR, (mx + px, my + py), 5)
-                        self.screen.blit(self.font_sm.render(nm[:10], True, BG_COLOR), (mx + px + 6, my + py - 8))
+                    npx = ((nlon + 180.0) / 360.0 * n) * 256
+                    npy = ((1.0 - math.asinh(math.tan(math.radians(nlat))) / math.pi) / 2.0 * n) * 256
+                    sx = int(mx + (npx - cpx) + mw // 2)
+                    sy = int(my + (npy - cpy) + mh // 2)
+                    pygame.draw.circle(self.screen, WARN_COLOR, (sx, sy), 6)
+                    pygame.draw.circle(self.screen, BG_COLOR, (sx, sy), 6, 2)
+                    lbl = self.font_sm.render(nm[:14], True, TEXT_COLOR)
+                    pygame.draw.rect(self.screen, BG_COLOR, (sx + 8, sy - 10, lbl.get_width() + 6, 20), border_radius=4)
+                    self.screen.blit(lbl, (sx + 11, sy - 9))
+                self.screen.set_clip(clip_prev)
             else:
-                self.screen.blit(self.font_sm.render("Press [A] to load/cache OSM map", True, MUTED_COLOR), (mx + 12, my + 115))
-            pygame.draw.rect(self.screen, CARD_BORDER, (mx, my, 256, 256), 1, border_radius=6)
+                self.screen.blit(self.font_sm.render("Press [A] to download/load 3x3 OSM map", True, MUTED_COLOR), (mx + 16, my + mh // 2))
+            pygame.draw.rect(self.screen, CARD_BORDER, (mx, my, mw, mh), 1, border_radius=6)
         elif self.tab_idx == 3:
             entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
                 f"{item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
