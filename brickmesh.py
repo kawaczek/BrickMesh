@@ -881,6 +881,38 @@ class BrickMeshApp:
         self._init_mbtiles()
         self.log("Dependencies installed in lib/!")
 
+    def update_from_github(self):
+        """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
+        base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
+        files = ["brickmesh.py", "usb_cdc_serial.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
+        try:
+            staged = {}
+            for idx, fn in enumerate(files):
+                self.flash_popup.update({"pct": int(10 + 70 * (idx + 1) / len(files)), "status": f"Downloading {fn}..."})
+                req = urllib.request.Request(f"{base}/{fn}", headers={"User-Agent": "BrickMesh/1.0"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    data = r.read()
+                if fn == "brickmesh.py":
+                    compile(data.decode("utf-8"), "brickmesh.py", "exec")
+                staged[fn] = data
+            for fn, data in staged.items():
+                dst = os.path.join(APP_DIR, fn)
+                tmp = dst + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, dst)
+                if fn == "launch.sh":
+                    try:
+                        os.chmod(dst, 0o755)
+                    except Exception:
+                        pass
+            self.flash_popup.update({"pct": 100, "status": "Update OK! Restart BrickMesh ([A] Close)", "done": True})
+            self.log("Updated BrickMesh from GitHub! Restart app.")
+        except Exception as exc:
+            self.flash_popup.update({"status": f"Update failed: {str(exc)[:38]}", "done": True})
+            self.log(f"GitHub update error: {exc}")
+
     def _rebuild_fonts(self):
         """Rebuild Pygame fonts according to self.font_delta (-4..+6)."""
         d = max(-4, min(6, int(self.font_delta)))
@@ -1456,6 +1488,10 @@ class BrickMeshApp:
                     asyncio.run_coroutine_threadsafe(self.mc.commands.reset_path(tid), self._loop)
                     self.log(f"Path reset: {nm}")
             return
+        if self.flash_popup is not None:
+            if self.flash_popup.get("done"):
+                self.flash_popup = None
+            return
         if self.status_popup:
             self.status_popup = False
             return
@@ -1597,7 +1633,7 @@ class BrickMeshApp:
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 6
+                sel = self.selected_idx % 7
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -1627,10 +1663,12 @@ class BrickMeshApp:
                     self.log(f"Language: {self.lang}")
                 elif sel == 4:
                     self.cycle_font_size(2)
-                else:
+                elif sel == 5:
                     self.run_in_thread(self.install_dependencies_wifi)
+                else:
+                    self.run_in_thread(self.update_from_github)
             else:
-                sel = self.selected_idx % 8
+                sel = self.selected_idx % 9
                 if sel == 0:
                     self.osk_mode = "name"
                     self.draft_text = "BrickMesh"
@@ -1663,8 +1701,10 @@ class BrickMeshApp:
                     self.log(f"Language: {self.lang}")
                 elif sel == 6:
                     self.cycle_font_size(2)
-                else:
+                elif sel == 7:
                     self.run_in_thread(self.install_dependencies_wifi)
+                else:
+                    self.run_in_thread(self.update_from_github)
         elif self.tab_idx == 5:  # Flash & Range
             total = 4 + len(self.catalog)
             sel = self.selected_idx % total
@@ -2208,6 +2248,7 @@ class BrickMeshApp:
                     f"Language: {self.lang} (Press [A] to switch)",
                     f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
+                    "[Wi-Fi] Update BrickMesh from GitHub",
                 ]
             else:
                 p = RADIO_PRESETS[self.preset_idx]
@@ -2220,6 +2261,7 @@ class BrickMeshApp:
                     f"Language: {self.lang} (Press [A] to switch)",
                     f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
+                    "[Wi-Fi] Update BrickMesh from GitHub",
                 ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
