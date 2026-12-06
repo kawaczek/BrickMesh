@@ -1,5 +1,6 @@
 """Userspace USB CDC-ACM serial wrapper over pyusb (libusb-1.0) for Knulli."""
 
+import threading
 import time
 import usb.core
 import usb.util
@@ -39,6 +40,7 @@ class UsbCdcSerial:
         self._rx_buf = bytearray()
         self._dtr = False
         self._rts = False
+        self._usb_lock = threading.Lock()
 
         for cfg in self.dev:
             for intf in cfg:
@@ -118,23 +120,24 @@ class UsbCdcSerial:
     def inWaiting(self):
         return self.in_waiting
 
-    def _poll_rx(self, timeout_ms=50):
-        try:
-            data = self.ep_in.read(64, timeout=timeout_ms)
-            if data:
-                self._rx_buf.extend(data)
-        except usb.core.USBTimeoutError:
-            pass
-        except usb.core.USBError:
-            pass
+    def _poll_rx(self, timeout_ms=15):
+        with self._usb_lock:
+            while True:
+                try:
+                    data = self.ep_in.read(64, timeout=timeout_ms)
+                    if data:
+                        self._rx_buf.extend(data)
+                        timeout_ms = 5
+                    else:
+                        break
+                except usb.core.USBTimeoutError:
+                    break
+                except usb.core.USBError:
+                    break
 
     def read(self, size=1):
-        deadline = time.monotonic() + (self.timeout or 0.1)
-        while len(self._rx_buf) < size:
-            rem_ms = max(5, int((deadline - time.monotonic()) * 1000))
-            self._poll_rx(timeout_ms=min(rem_ms, 50))
-            if time.monotonic() >= deadline:
-                break
+        if not self._rx_buf:
+            self._poll_rx(timeout_ms=25)
         out = bytes(self._rx_buf[:size])
         del self._rx_buf[:size]
         return out
@@ -142,7 +145,8 @@ class UsbCdcSerial:
     def write(self, data):
         if isinstance(data, str):
             data = data.encode("latin1")
-        return self.ep_out.write(data, timeout=1000)
+        with self._usb_lock:
+            return self.ep_out.write(data, timeout=1000)
 
     def flush(self):
         pass
@@ -186,15 +190,20 @@ class UsbCdcSerial:
 
 
 class UsbMeshCoreConnection:
-    """Direct asyncio connection for MeshCore using UsbCdcSerial (no PTY)."""
+    """Direct asyncio connection for MeshCore using a single dedicated USB I/O thread."""
 
     def __init__(self, raw_cb=None):
+        import queue
+
         self.ser = UsbCdcSerial()
         self.ser.setDTR(True)
         self.ser.setRTS(False)
         self.rx_cb = None
         self.raw_cb = raw_cb
-        self._task = None
+        self._tx_q = queue.Queue()
+        self._stop = False
+        self._thread = None
+        self._loop = None
 
     def set_reader(self, cb):
         self.rx_cb = cb
@@ -205,40 +214,74 @@ class UsbMeshCoreConnection:
     async def connect(self):
         import asyncio
 
-        self._task = asyncio.create_task(self._read_loop())
+        self._loop = asyncio.get_running_loop()
+        self._stop = False
+        self._thread = threading.Thread(target=self._io_thread, daemon=True)
+        self._thread.start()
         return True
 
-    async def _read_loop(self):
+    def _io_thread(self):
         import asyncio
+        import queue
         import struct
 
         buf = bytearray()
-        while True:
-            d = await asyncio.to_thread(self.ser.read, 64)
-            if d:
-                buf.extend(d)
-                while len(buf) >= 3 and buf[0] == 0x3E:
-                    ln = struct.unpack_from("<H", buf, 1)[0]
-                    if len(buf) < 3 + ln:
+        while not self._stop:
+            # 1. Drain TX queue
+            while not self._tx_q.empty():
+                try:
+                    pkt = self._tx_q.get_nowait()
+                    self.ser.ep_out.write(pkt, timeout=1000)
+                except queue.Empty:
+                    break
+                except Exception:
+                    pass
+            # 2. Drain all 64-byte USB packets
+            tout = 15
+            while not self._stop:
+                try:
+                    data = self.ser.ep_in.read(64, timeout=tout)
+                    if data:
+                        buf.extend(data)
+                        tout = 3
+                    else:
                         break
-                    frame = bytes(buf[3 : 3 + ln])
-                    del buf[: 3 + ln]
-                    if self.raw_cb:
-                        self.raw_cb("RX", frame)
-                    if self.rx_cb:
-                        await self.rx_cb(frame)
-            await asyncio.sleep(0.01)
+                except usb.core.USBTimeoutError:
+                    break
+                except Exception:
+                    break
+            # 3. Parse MeshCore '>' frames
+            while buf:
+                if buf[0] != 0x3E:
+                    del buf[0]
+                    continue
+                if len(buf) < 3:
+                    break
+                ln = struct.unpack_from("<H", buf, 1)[0]
+                if ln > 512:
+                    del buf[0]
+                    continue
+                if len(buf) < 3 + ln:
+                    break
+                frame = bytes(buf[3 : 3 + ln])
+                del buf[: 3 + ln]
+                if self.raw_cb:
+                    self.raw_cb("RX", frame)
+                if self.rx_cb and self._loop:
+                    cb = self.rx_cb.handle_rx if hasattr(self.rx_cb, "handle_rx") else self.rx_cb
+                    asyncio.run_coroutine_threadsafe(cb(bytearray(frame)), self._loop)
+            time.sleep(0.005)
 
     async def send(self, data):
-        import asyncio
         import struct
 
         if self.raw_cb:
             self.raw_cb("TX", data)
         hdr = b"<" + struct.pack("<H", len(data))
-        await asyncio.to_thread(self.ser.write, hdr + data)
+        self._tx_q.put(hdr + data)
 
     async def disconnect(self):
-        if self._task:
-            self._task.cancel()
+        self._stop = True
+        if self._thread:
+            self._thread.join(timeout=1.0)
         self.ser.close()

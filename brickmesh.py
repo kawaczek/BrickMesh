@@ -356,11 +356,22 @@ class BrickMeshApp:
                 self.last_advert_ts = time.monotonic()
                 asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop)
 
+            def _on_next_contact(event):
+                c = getattr(event, "payload", None)
+                if isinstance(c, dict):
+                    pk = c.get("public_key", "")
+                    nm = c.get("adv_name", pk[:8] if pk else "Node")
+                    entry = f"{nm} ({pk[:8]})" if pk else nm
+                    if entry not in self.nodes_list:
+                        self.nodes_list.append(entry)
+                        self.log(f"Node: {nm}")
+
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
                 mc.subscribe(EventType.NEW_CONTACT, _on_adv)
+                mc.subscribe(EventType.NEXT_CONTACT, _on_next_contact)
             except Exception:
                 pass
             if hasattr(mc, "start_auto_message_fetching"):
@@ -699,7 +710,7 @@ class BrickMeshApp:
         if self.mc is None:
             return
         try:
-            res = await self.mc.commands.get_contacts()
+            res = await self.mc.commands.get_contacts(timeout=15)
             contacts = getattr(self.mc, "contacts", None)
             if not contacts:
                 payload = getattr(res, "payload", res)
