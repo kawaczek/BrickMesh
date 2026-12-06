@@ -354,13 +354,20 @@ class BrickMeshApp:
             def _on_adv(event):
                 self.last_rx_ts = time.monotonic()
                 self.last_advert_ts = time.monotonic()
+                asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop)
 
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.CONTACT_MSG_RECV, _on_rx)
                 mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
+                mc.subscribe(EventType.NEW_CONTACT, _on_adv)
             except Exception:
                 pass
+            if hasattr(mc, "start_auto_message_fetching"):
+                try:
+                    await mc.start_auto_message_fetching()
+                except Exception:
+                    pass
             await self._refresh_nodes_async()
 
         asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=12)
@@ -1358,9 +1365,11 @@ class BrickMeshApp:
         """Main event loop."""
         clock = pygame.time.Clock()
         usb_poll_ticks = 0
+        nodes_poll_ticks = 0
         while self.running:
             self.handle_events()
             usb_poll_ticks += 1
+            nodes_poll_ticks += 1
             if usb_poll_ticks >= 45:  # ~1.5s at 30 FPS
                 usb_poll_ticks = 0
                 if not self.busy:
@@ -1371,6 +1380,10 @@ class BrickMeshApp:
                             self.mc = None
                             self.mt = None
                         self.log(f"USB: {', '.join(new_ports) or 'Disconnected'}")
+            if nodes_poll_ticks >= 900:  # ~30s at 30 FPS
+                nodes_poll_ticks = 0
+                if self.mc is not None and not self.busy:
+                    asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop)
             self.draw()
             clock.tick(30)
         if self.mc is not None:
