@@ -135,10 +135,18 @@ def load_settings():
         return json.load(f)
 
 
-def save_settings(protocol, preset_idx, lang="EN"):
-    """Persist app settings to settings.json."""
+def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None):
+    """Persist app settings to settings.json (preserving manual location if omitted)."""
+    cur = load_settings()
+    data = {
+        "protocol": protocol,
+        "preset_idx": preset_idx,
+        "lang": lang,
+        "self_lat": cur.get("self_lat") if self_lat is None else self_lat,
+        "self_lon": cur.get("self_lon") if self_lon is None else self_lon,
+    }
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump({"protocol": protocol, "preset_idx": preset_idx, "lang": lang}, f, indent=2)
+        json.dump(data, f, indent=2)
 
 
 def get_role_description(name):
@@ -191,13 +199,13 @@ class BrickMeshApp:
         self.unread_dm = {}
         self.chat_target = None
         self.node_coords = {}
-        self.self_lat = None
-        self.self_lon = None
+        self.self_lat = _st.get("self_lat")
+        self.self_lon = _st.get("self_lon")
         self._map_loading = False
         self.map_surf = None
         self.map_zoom = 11
-        self.map_lat = 52.731
-        self.map_lon = 15.228
+        self.map_lat = float(self.self_lat) if self.self_lat is not None else 52.731
+        self.map_lon = float(self.self_lon) if self.self_lon is not None else 15.228
         self.map_origin_px = (0, 0)
         self.tiles_dir = os.path.join(APP_DIR, "tiles")
         os.makedirs(self.tiles_dir, exist_ok=True)
@@ -376,7 +384,7 @@ class BrickMeshApp:
                 }
                 slat = info.get("adv_lat", 0.0)
                 slon = info.get("adv_lon", 0.0)
-                if slat and slon and abs(float(slat)) > 0.01:
+                if self.self_lat is None and slat and slon and abs(float(slat)) > 0.01:
                     self.self_lat, self.self_lon = float(slat), float(slon)
             name = info.get("name", "MeshCore") if isinstance(info, dict) else "MeshCore"
             self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
@@ -1097,6 +1105,17 @@ class BrickMeshApp:
         self._map_loading = False
         self.log(f"MBTiles ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
+    def set_manual_location(self, lat, lon):
+        """Save manually pointed map center as My Location (and update XIAO if connected)."""
+        self.self_lat = float(lat)
+        self.self_lon = float(lon)
+        save_settings(self.protocol, self.preset_idx, self.lang, self.self_lat, self.self_lon)
+        self.log(f"Saved My Pos: {self.self_lat:.5f}, {self.self_lon:.5f}")
+        if self.mc is not None and hasattr(self.mc.commands, "set_coords"):
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.set_coords(self.self_lat, self.self_lon), self._loop
+            )
+
     def run_traceroute(self, target_name, target_id):
         """Run MeshCore Path Discovery (traceroute) to a selected node."""
         if self.mc is None:
@@ -1576,11 +1595,15 @@ class BrickMeshApp:
                 elif event.button == 12:  # Menu button toggles tab menu
                     self.menu_open = not self.menu_open
                     self.menu_idx = self.tab_idx
-                # Select (14) + Start (13) combo to exit
-                for js in self.joysticks:
-                    n_btn = js.get_numbuttons()
-                    if n_btn > 14 and js.get_button(14) and js.get_button(13):
-                        self.running = False
+                # Select (14) + Start (13) combo to exit; Start alone on Map saves My Pos
+                exit_combo = any(
+                    js.get_numbuttons() > 14 and js.get_button(14) and js.get_button(13)
+                    for js in self.joysticks
+                )
+                if exit_combo:
+                    self.running = False
+                elif event.button == 13 and self.tab_idx == 3:
+                    self.set_manual_location(self.map_lat, self.map_lon)
 
     def draw_osk(self, w, h):
         """Draw modern keycap on-screen keyboard overlay."""
@@ -1770,7 +1793,9 @@ class BrickMeshApp:
         elif self.tab_idx == 3:  # Offline Map
             self.screen.blit(
                 self.font_sm.render(
-                    f"Map z={self.map_zoom} ([A] Load  [X/Y] Zoom  [D-Pad] Pan  [B] Back)", True, proto_col
+                    f"Map z={self.map_zoom} ({self.map_lat:.4f},{self.map_lon:.4f}) [Start] Set Pos",
+                    True,
+                    proto_col,
                 ),
                 (cx, y),
             )
@@ -1810,6 +1835,10 @@ class BrickMeshApp:
                 self.screen.set_clip(clip_prev)
             else:
                 self.screen.blit(self.font_sm.render("Press [A] to download/load 3x3 OSM map", True, MUTED_COLOR), (mx + 16, my + mh // 2))
+            # Center crosshair for manual position picking
+            ccx, ccy = mx + mw // 2, my + mh // 2
+            pygame.draw.line(self.screen, ERR_COLOR, (ccx - 10, ccy), (ccx + 10, ccy), 2)
+            pygame.draw.line(self.screen, ERR_COLOR, (ccx, ccy - 10), (ccx, ccy + 10), 2)
             pygame.draw.rect(self.screen, CARD_BORDER, (mx, my, mw, mh), 1, border_radius=6)
         elif self.tab_idx == 4:  # Radio & Settings
             self.screen.blit(self.font_md.render("Radio & App Settings", True, proto_col), (cx, y))
@@ -1960,7 +1989,7 @@ class BrickMeshApp:
         elif self.tab_idx == 2:
             ctx_hint = "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
         elif self.tab_idx == 3:
-            ctx_hint = "[A] Pre-cache  [X/Y] Zoom  [D-Pad] Pan  [B] Back"
+            ctx_hint = "[A] Cache  [X/Y] Zoom  [Start] Set Pos  [B] Back"
         else:
             ctx_hint = "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
         snr_lbl = f" SNR:{self.last_rx_snr:+.1f}" if self.last_rx_snr is not None else ""
