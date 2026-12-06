@@ -41,7 +41,7 @@ MUTED_COLOR = (142, 154, 178)
 WARN_COLOR = (245, 180, 75)
 ERR_COLOR = (235, 87, 87)
 
-TABS = ["Mesh Chat", "Nodes & Channels", "Flash XIAO", "Range Test", "Config & Status", "Console"]
+TABS = ["Mesh Chat", "Nodes & Channels", "Map", "Flash XIAO", "Range Test", "Config & Status", "Console"]
 RADIO_PRESETS = [
     ("EU/UK Narrow", 869.618, 62.5, 8, 8),
     ("EU/UK Wide", 869.525, 250.0, 11, 5),
@@ -170,6 +170,11 @@ class BrickMeshApp:
         _st = load_settings()
         self.protocol = _st.get("protocol", "MeshCore")
         self.nodes_list = []
+        self.node_coords = {}
+        self.map_tile = None
+        self.map_tile_xy = None
+        self.tiles_dir = os.path.join(APP_DIR, "tiles")
+        os.makedirs(self.tiles_dir, exist_ok=True)
         self.rssi_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
@@ -365,6 +370,10 @@ class BrickMeshApp:
                     if entry not in self.nodes_list:
                         self.nodes_list.append(entry)
                         self.log(f"Node: {nm}")
+                    lat = c.get("adv_lat", 0.0)
+                    lon = c.get("adv_lon", 0.0)
+                    if lat and lon and abs(lat) > 0.01:
+                        self.node_coords[nm] = (float(lat), float(lon))
 
             try:
                 mc.subscribe(EventType.CHANNEL_MSG_RECV, _on_rx)
@@ -746,6 +755,31 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
+    def download_map_tile(self, zoom=10):
+        """Download or load cached OSM tile centered on known nodes."""
+        import math
+
+        if self.node_coords:
+            lats = [v[0] for v in self.node_coords.values()]
+            lons = [v[1] for v in self.node_coords.values()]
+            clat, clon = sum(lats) / len(lats), sum(lons) / len(lons)
+        else:
+            clat, clon = 52.731, 15.228
+        n = 2 ** zoom
+        xf = (clon + 180.0) / 360.0 * n
+        yf = (1.0 - math.asinh(math.tan(math.radians(clat))) / math.pi) / 2.0 * n
+        xt, yt = int(xf), int(yf)
+        self.map_tile_xy = (zoom, xt, yt)
+        tile_path = os.path.join(self.tiles_dir, f"{zoom}_{xt}_{yt}.png")
+        if not os.path.exists(tile_path):
+            self.log(f"Downloading OSM tile {zoom}/{xt}/{yt}...")
+            url = f"https://tile.openstreetmap.org/{zoom}/{xt}/{yt}.png"
+            req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as r, open(tile_path, "wb") as f:
+                f.write(r.read())
+        self.map_tile = pygame.image.load(tile_path)
+        self.log(f"Map ready (offline cached): {zoom}/{xt}/{yt}")
+
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
         if self.mc is None:
@@ -895,14 +929,16 @@ class BrickMeshApp:
         elif self.tab_idx == 1:
             self.run_in_thread(self.refresh_nodes)
         elif self.tab_idx == 2:
+            self.run_in_thread(self.download_map_tile)
+        elif self.tab_idx == 3:
             if self.selected_idx == 0:
                 self.run_in_thread(self.refresh_github_catalog)
             elif self.catalog:
                 item = self.catalog[(self.selected_idx - 1) % len(self.catalog)]
                 self.run_in_thread(self.download_and_flash, item)
-        elif self.tab_idx == 3:
-            self.run_in_thread(self.run_range_ping)
         elif self.tab_idx == 4:
+            self.run_in_thread(self.run_range_ping)
+        elif self.tab_idx == 5:
             if self.protocol == "Meshtastic":
                 sel = self.selected_idx % 6
                 if sel == 0:
@@ -1155,7 +1191,7 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
-        short_tabs = ["Chat", "Nodes", "Flash", "Range", "Settings", "Console"]
+        short_tabs = ["Chat", "Nodes", "Map", "Flash", "Range", "Settings", "Console"]
         for idx, tname in enumerate(short_tabs):
             active = idx == self.tab_idx
             if active:
@@ -1222,6 +1258,25 @@ class BrickMeshApp:
                     self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (cx, y))
                     y += 24
         elif self.tab_idx == 2:
+            self.screen.blit(self.font_md.render("Offline Map ([A] Download/Load Tile)", True, proto_col), (cx, y))
+            y += 34
+            mx, my = cx, y
+            pygame.draw.rect(self.screen, BG_COLOR, (mx, my, 256, 256), border_radius=6)
+            if self.map_tile is not None and self.map_tile_xy is not None:
+                self.screen.blit(self.map_tile, (mx, my))
+                zoom, xt, yt = self.map_tile_xy
+                n = 2 ** zoom
+                import math
+                for nm, (nlat, nlon) in self.node_coords.items():
+                    px = int(((nlon + 180.0) / 360.0 * n - xt) * 256)
+                    py = int(((1.0 - math.asinh(math.tan(math.radians(nlat))) / math.pi) / 2.0 * n - yt) * 256)
+                    if 0 <= px <= 256 and 0 <= py <= 256:
+                        pygame.draw.circle(self.screen, WARN_COLOR, (mx + px, my + py), 5)
+                        self.screen.blit(self.font_sm.render(nm[:10], True, BG_COLOR), (mx + px + 6, my + py - 8))
+            else:
+                self.screen.blit(self.font_sm.render("Press [A] to load/cache OSM map", True, MUTED_COLOR), (mx + 12, my + 115))
+            pygame.draw.rect(self.screen, CARD_BORDER, (mx, my, 256, 256), 1, border_radius=6)
+        elif self.tab_idx == 3:
             entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
                 f"{item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
                 for item in self.catalog
@@ -1239,7 +1294,7 @@ class BrickMeshApp:
             if sel > 0 and self.catalog:
                 desc = get_role_description(self.catalog[sel - 1]["name"])
                 self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 12))
-        elif self.tab_idx == 3:
+        elif self.tab_idx == 4:
             self.screen.blit(
                 self.font_md.render("Press [A/Enter] to Ping & measure RSSI/SNR", True, ACCENT_COLOR),
                 (cx, y),
@@ -1248,7 +1303,7 @@ class BrickMeshApp:
             for line in self.rssi_history:
                 self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (cx, y))
                 y += 28
-        elif self.tab_idx == 4:
+        elif self.tab_idx == 5:
             if self.protocol == "Meshtastic":
                 cfg_items = [
                     "Set Region: EU_868",
@@ -1288,7 +1343,7 @@ class BrickMeshApp:
             for log_line in self.logs[-5:]:
                 self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
                 y += 22
-        elif self.tab_idx == 5:
+        elif self.tab_idx == 6:
             self.screen.blit(self.font_md.render("Live Console (XIAO & App Logs)", True, proto_col), (cx, y))
             y += 32
             for log_line in self.logs[-14:]:
