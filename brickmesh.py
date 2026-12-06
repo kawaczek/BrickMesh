@@ -180,6 +180,8 @@ class BrickMeshApp:
         self.map_origin_px = (0, 0)
         self.tiles_dir = os.path.join(APP_DIR, "tiles")
         os.makedirs(self.tiles_dir, exist_ok=True)
+        self.mbtiles_path = os.path.join(self.tiles_dir, "offline.mbtiles")
+        self._init_mbtiles()
         self.rssi_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
@@ -786,39 +788,151 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
+    def _init_mbtiles(self):
+        """Initialize single-file offline.mbtiles SQLite cache."""
+        import sqlite3
+
+        try:
+            with sqlite3.connect(self.mbtiles_path) as con:
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT)"
+                )
+                con.execute(
+                    "CREATE TABLE IF NOT EXISTS tiles ("
+                    "zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, "
+                    "PRIMARY KEY (zoom_level, tile_column, tile_row))"
+                )
+        except Exception as exc:
+            self.log(f"MBTiles init error: {exc}")
+
+    def _mbtiles_files(self):
+        """Return all .mbtiles files in tiles_dir (external packs first, then offline.mbtiles)."""
+        files = []
+        try:
+            for fn in sorted(os.listdir(self.tiles_dir)):
+                if fn.lower().endswith(".mbtiles"):
+                    p = os.path.join(self.tiles_dir, fn)
+                    if p != self.mbtiles_path:
+                        files.append(p)
+        except Exception:
+            pass
+        if os.path.exists(self.mbtiles_path):
+            files.append(self.mbtiles_path)
+        return files
+
+    def _read_tile_bytes(self, z, xt, yt):
+        """Read tile bytes from any .mbtiles in tiles/ or legacy PNG fallback."""
+        import sqlite3
+
+        tms_y = (2 ** z - 1) - yt
+        for db_path in self._mbtiles_files():
+            try:
+                with sqlite3.connect(db_path) as con:
+                    row = con.execute(
+                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                        (z, xt, tms_y),
+                    ).fetchone()
+                    if row is None:
+                        row = con.execute(
+                            "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                            (z, xt, yt),
+                        ).fetchone()
+                    if row and row[0]:
+                        return bytes(row[0])
+            except Exception:
+                pass
+        png_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
+        if os.path.exists(png_path):
+            try:
+                with open(png_path, "rb") as f:
+                    return f.read()
+            except Exception:
+                pass
+        return None
+
+    def _store_tile_bytes(self, z, xt, yt, data):
+        """Save tile bytes into single-file offline.mbtiles (TMS row order)."""
+        import sqlite3
+
+        tms_y = (2 ** z - 1) - yt
+        try:
+            with sqlite3.connect(self.mbtiles_path) as con:
+                con.execute(
+                    "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
+                    (z, xt, tms_y, data),
+                )
+        except Exception:
+            pass
+
+    def _get_or_fetch_tile(self, z, xt, yt):
+        """Return tile bytes from .mbtiles/PNG cache, or fetch from OSM and store in offline.mbtiles."""
+        data = self._read_tile_bytes(z, xt, yt)
+        if data is not None:
+            return data, False
+        n = 2 ** z
+        if xt < 0 or yt < 0 or xt >= n or yt >= n:
+            return None, False
+        url = f"https://tile.openstreetmap.org/{z}/{xt}/{yt}.png"
+        req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            data = r.read()
+        self._store_tile_bytes(z, xt, yt, data)
+        return data, True
+
     def download_map_tile(self, precache_zooms=True):
-        """Download or load cached 3x3 OSM tile grid centered on (map_lat, map_lon)."""
+        """Load 3x3 OSM grid from .mbtiles/cache and optionally pre-cache zoom pyramid."""
+        import io
         import math
 
-        zooms = (self.map_zoom,) if not precache_zooms else sorted(set((9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, self.map_zoom)))
-        for z in zooms:
+        def _render_current():
+            z = self.map_zoom
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
             yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
             cx_t, cy_t = int(xf), int(yf)
-            if z == self.map_zoom:
-                grid = pygame.Surface((768, 768))
-                grid.fill(BG_COLOR)
-            self.log(f"Caching 3x3 OSM tiles (z={z})...")
+            grid = pygame.Surface((768, 768))
+            grid.fill(BG_COLOR)
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
-                    xt, yt = cx_t + dx, cy_t + dy
-                    tile_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
                     try:
-                        if not os.path.exists(tile_path):
-                            url = f"https://tile.openstreetmap.org/{z}/{xt}/{yt}.png"
-                            req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
-                            with urllib.request.urlopen(req, timeout=6) as r, open(tile_path, "wb") as f:
-                                f.write(r.read())
-                        if z == self.map_zoom:
-                            tile_img = pygame.image.load(tile_path)
+                        data, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy)
+                        if data:
+                            tile_img = pygame.image.load(io.BytesIO(data))
                             grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
+                        if fetched:
+                            time.sleep(0.05)
                     except Exception:
                         pass
-            if z == self.map_zoom:
-                self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
-                self.map_surf = grid
-        self.log(f"Map cached z=9..19 (now z={self.map_zoom}, {len(self.node_coords)} nodes)")
+            self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
+            self.map_surf = grid
+
+        _render_current()
+        if not precache_zooms:
+            return
+
+        pyramid = [
+            (8, 2), (9, 2), (10, 2), (11, 2),
+            (12, 2), (13, 2), (14, 2),
+            (15, 1), (16, 1), (17, 1), (18, 1), (19, 1),
+        ]
+        added = 0
+        for z, rad in pyramid:
+            n = 2 ** z
+            xf = (self.map_lon + 180.0) / 360.0 * n
+            yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
+            cx_t, cy_t = int(xf), int(yf)
+            self.log(f"MBTiles pre-cache z={z} ({(rad * 2 + 1) ** 2} tiles)...")
+            for dx in range(-rad, rad + 1):
+                for dy in range(-rad, rad + 1):
+                    try:
+                        _, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy)
+                        if fetched:
+                            added += 1
+                            time.sleep(0.06)
+                    except Exception:
+                        pass
+        _render_current()
+        self.log(f"MBTiles ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
