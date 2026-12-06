@@ -143,8 +143,8 @@ def load_settings():
         return json.load(f)
 
 
-def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None):
-    """Persist app settings to settings.json (preserving manual location if omitted)."""
+def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None):
+    """Persist app settings to settings.json (preserving manual location & font size if omitted)."""
     cur = load_settings()
     data = {
         "protocol": protocol,
@@ -152,6 +152,7 @@ def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None)
         "lang": lang,
         "self_lat": cur.get("self_lat") if self_lat is None else self_lat,
         "self_lon": cur.get("self_lon") if self_lon is None else self_lon,
+        "font_delta": cur.get("font_delta", 0) if font_delta is None else font_delta,
     }
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -184,9 +185,9 @@ class BrickMeshApp:
         self.screen = pygame.display.set_mode((w, h))
         pygame.display.set_caption("BrickMesh")
 
-        self.font_lg = pygame.font.SysFont("dejavusansmono", 28, bold=True)
-        self.font_md = pygame.font.SysFont("dejavusansmono", 22)
-        self.font_sm = pygame.font.SysFont("dejavusansmono", 18)
+        _st = load_settings()
+        self.font_delta = int(_st.get("font_delta", 0))
+        self._rebuild_fonts()
 
         self.running = True
         self.tab_idx = 1
@@ -202,7 +203,6 @@ class BrickMeshApp:
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
         self.ble_pin = "123456"
-        _st = load_settings()
         self.protocol = _st.get("protocol", "MeshCore")
         self.lang = _st.get("lang", "EN")
         self.nodes_list = []
@@ -880,6 +880,26 @@ class BrickMeshApp:
                 return
         self._init_mbtiles()
         self.log("Dependencies installed in lib/!")
+
+    def _rebuild_fonts(self):
+        """Rebuild Pygame fonts according to self.font_delta (-4..+6)."""
+        d = max(-4, min(6, int(self.font_delta)))
+        self.font_delta = d
+        self.font_lg = pygame.font.SysFont("dejavusansmono", 28 + d, bold=True)
+        self.font_md = pygame.font.SysFont("dejavusansmono", 22 + d)
+        self.font_sm = pygame.font.SysFont("dejavusansmono", 18 + d)
+
+    def cycle_font_size(self, step=2):
+        """Cycle font_delta through -4, -2, 0, +2, +4, +6 and save."""
+        nxt = self.font_delta + step
+        if nxt > 6:
+            nxt = -4
+        elif nxt < -4:
+            nxt = 6
+        self.font_delta = nxt
+        self._rebuild_fonts()
+        save_settings(self.protocol, self.preset_idx, self.lang, font_delta=self.font_delta)
+        self.log(f"Font size: {18 + self.font_delta}pt")
 
     @staticmethod
     def _node_group_key(entry):
@@ -1571,7 +1591,7 @@ class BrickMeshApp:
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 5
+                sel = self.selected_idx % 6
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -1599,10 +1619,12 @@ class BrickMeshApp:
                     self.lang = "PL" if self.lang == "EN" else "EN"
                     save_settings(self.protocol, self.preset_idx, self.lang)
                     self.log(f"Language: {self.lang}")
+                elif sel == 4:
+                    self.cycle_font_size(2)
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
             else:
-                sel = self.selected_idx % 7
+                sel = self.selected_idx % 8
                 if sel == 0:
                     self.osk_mode = "name"
                     self.draft_text = "BrickMesh"
@@ -1633,6 +1655,8 @@ class BrickMeshApp:
                     self.lang = "PL" if self.lang == "EN" else "EN"
                     save_settings(self.protocol, self.preset_idx, self.lang)
                     self.log(f"Language: {self.lang}")
+                elif sel == 6:
+                    self.cycle_font_size(2)
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
         elif self.tab_idx == 5:  # Flash & Range
@@ -1731,6 +1755,10 @@ class BrickMeshApp:
                     self.handle_nav(0, -1)
                 elif event.key == pygame.K_DOWN:
                     self.handle_nav(0, 1)
+                elif event.key in (pygame.K_EQUALS, pygame.K_PLUS):
+                    self.cycle_font_size(2)
+                elif event.key == pygame.K_MINUS:
+                    self.cycle_font_size(-2)
                 elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                     self.handle_action()
             elif event.type == pygame.JOYHATMOTION:
@@ -2149,6 +2177,7 @@ class BrickMeshApp:
                     "Set Modem: LONG_FAST",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
                     f"Language: {self.lang} (Press [A] to switch)",
+                    f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             else:
@@ -2160,6 +2189,7 @@ class BrickMeshApp:
                     "Save Preset to XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
                     f"Language: {self.lang} (Press [A] to switch)",
+                    f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             sel = self.selected_idx % len(cfg_items)
