@@ -368,11 +368,14 @@ class BrickMeshApp:
                 if isinstance(c, dict):
                     pk = c.get("public_key", "")
                     nm = c.get("adv_name", pk[:8] if pk else "Node")
-                    entry = f"{nm} ({pk[:8]})" if pk else nm
-                    if entry not in self.nodes_list:
-                        self.nodes_list.append(entry)
-                        self.log(f"Node: {nm}")
+                    ts = c.get("last_advert") or c.get("lastmod") or 0
+                    seen = self._format_last_seen(ts)
+                    entry = f"{nm} ({pk[:6]}) - {seen}" if pk else f"{nm} - {seen}"
+                    prefix = f"({pk[:6]})" if pk else nm
+                    self.nodes_list = [e for e in self.nodes_list if prefix not in e]
+                    self.nodes_list.append(entry)
                     self.node_targets[entry] = (nm, pk or entry)
+                    self.log(f"Node: {nm} ({seen})")
                     lat = c.get("adv_lat", 0.0)
                     lon = c.get("adv_lon", 0.0)
                     if lat and lon and abs(lat) > 0.01:
@@ -737,6 +740,25 @@ class BrickMeshApp:
                 return
         self.log("Dependencies installed in lib/!")
 
+    @staticmethod
+    def _format_last_seen(ts):
+        """Format Unix timestamp into a compact last-seen label."""
+        if not ts or ts <= 0:
+            return "?"
+        now = time.time()
+        diff = int(now - ts)
+        if now > 1700000000 and 0 <= diff < 365 * 86400:
+            if diff < 60:
+                return f"{diff}s ago"
+            if diff < 3600:
+                return f"{diff // 60}m ago"
+            if diff < 86400:
+                return f"{diff // 3600}h ago"
+            return f"{diff // 86400}d ago"
+        if ts > 1500000000:
+            return time.strftime("%m-%d %H:%M", time.localtime(ts))
+        return f"t={ts}"
+
     async def _refresh_nodes_async(self):
         """Fetch contacts/nodes from active MeshCore session."""
         if self.mc is None:
@@ -749,13 +771,18 @@ class BrickMeshApp:
                 if isinstance(payload, dict) and "reason" not in payload:
                     contacts = payload
             if isinstance(contacts, dict) and contacts:
-                self.nodes_list = []
+                rows = []
                 for k, v in contacts.items():
                     if isinstance(v, dict):
                         nm = v.get("adv_name", k[:8])
-                        entry = f"{nm} ({k[:8]})"
-                        self.nodes_list.append(entry)
-                        self.node_targets[entry] = (nm, k)
+                        ts = v.get("last_advert") or v.get("lastmod") or 0
+                        seen = self._format_last_seen(ts)
+                        entry = f"{nm} ({k[:6]}) - {seen}"
+                        rows.append((ts, entry, nm, k))
+                rows.sort(key=lambda r: r[0], reverse=True)
+                self.nodes_list = [r[1] for r in rows]
+                for _, entry, nm, k in rows:
+                    self.node_targets[entry] = (nm, k)
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
@@ -763,12 +790,17 @@ class BrickMeshApp:
     def _load_meshtastic_nodes(self):
         """Populate nodes_list and node_targets from Meshtastic nodeDB."""
         if self.mt is not None and getattr(self.mt, "nodes", None):
-            self.nodes_list = []
+            rows = []
             for nid, n in self.mt.nodes.items():
                 nm = n.get("user", {}).get("longName", str(nid))
                 short = n.get("user", {}).get("shortName", "?")
-                entry = f"{nm} ({short})"
-                self.nodes_list.append(entry)
+                ts = n.get("lastHeard") or 0
+                seen = self._format_last_seen(ts)
+                entry = f"{nm} ({short}) - {seen}"
+                rows.append((ts, entry, nm, nid))
+            rows.sort(key=lambda r: r[0], reverse=True)
+            self.nodes_list = [r[1] for r in rows]
+            for _, entry, nm, nid in rows:
                 self.node_targets[entry] = (nm, nid)
             self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
             return True
