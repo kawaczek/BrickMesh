@@ -223,6 +223,7 @@ class BrickMeshApp:
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         if self.serial_ports:
             self.run_in_thread(self.connect_usb_meshcore)
+        self.run_in_thread(self.download_map_tile, False, True)
 
         # On-screen keyboard & tab menu state
         self.osk_open = False
@@ -1024,36 +1025,40 @@ class BrickMeshApp:
         except Exception:
             pass
 
-    def _get_or_fetch_tile(self, z, xt, yt):
-        """Return tile bytes from .mbtiles/PNG cache, or fetch from OSM and store in offline.mbtiles."""
+    def _get_or_fetch_tile(self, z, xt, yt, cache_only=False):
+        """Return tile bytes from .mbtiles/PNG cache, or fetch from OSM and store."""
         data = self._read_tile_bytes(z, xt, yt)
         if data is not None:
             return data, False
+        if cache_only:
+            return None, False
         n = 2 ** z
         if xt < 0 or yt < 0 or xt >= n or yt >= n:
             return None, False
         url = f"https://tile.openstreetmap.org/{z}/{xt}/{yt}.png"
         req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
-        with urllib.request.urlopen(req, timeout=6) as r:
+        with urllib.request.urlopen(req, timeout=2.5) as r:
             data = r.read()
         self._store_tile_bytes(z, xt, yt, data)
         return data, True
 
-    def download_map_tile(self, precache_zooms=True):
+    def download_map_tile(self, precache_zooms=True, cache_only=False):
         """Load 3x3 OSM grid from .mbtiles/cache and optionally pre-cache zoom pyramid."""
         import io
         import math
 
         self._map_loading = True
         try:
-            self._download_map_tile_impl(precache_zooms, io, math)
+            self._download_map_tile_impl(precache_zooms, cache_only, io, math)
         finally:
             self._map_loading = False
 
-    def _download_map_tile_impl(self, precache_zooms, io, math):
+    def _download_map_tile_impl(self, precache_zooms, cache_only, io, math):
         """Inner map tile loader and zoom pyramid pre-cacher."""
+        net_ok = not cache_only
 
         def _render_current():
+            nonlocal net_ok
             z = self.map_zoom
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
@@ -1064,20 +1069,19 @@ class BrickMeshApp:
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     try:
-                        data, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy)
+                        data, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy, cache_only=not net_ok)
                         if data:
                             tile_img = pygame.image.load(io.BytesIO(data))
                             grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
                         if fetched:
                             time.sleep(0.05)
                     except Exception:
-                        pass
+                        net_ok = False
             self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
             self.map_surf = grid
 
         _render_current()
-        if not precache_zooms:
-            self._map_loading = False
+        if not precache_zooms or not net_ok:
             return
 
         pyramid = [
@@ -1087,6 +1091,8 @@ class BrickMeshApp:
         ]
         added = 0
         for z, rad in pyramid:
+            if not net_ok:
+                break
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
             yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
@@ -1094,16 +1100,17 @@ class BrickMeshApp:
             self.log(f"MBTiles pre-cache z={z} ({(rad * 2 + 1) ** 2} tiles)...")
             for dx in range(-rad, rad + 1):
                 for dy in range(-rad, rad + 1):
+                    if not net_ok:
+                        break
                     try:
-                        _, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy)
+                        _, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy, cache_only=not net_ok)
                         if fetched:
                             added += 1
                             time.sleep(0.06)
                     except Exception:
-                        pass
+                        net_ok = False
         _render_current()
-        self._map_loading = False
-        self.log(f"MBTiles ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
+        self.log(f"Map ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
     def set_manual_location(self, lat, lon):
         """Save manually pointed map center as My Location (and update XIAO if connected)."""
