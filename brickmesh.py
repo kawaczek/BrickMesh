@@ -821,9 +821,12 @@ class BrickMeshApp:
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
     def _init_mbtiles(self):
-        """Initialize single-file offline.mbtiles SQLite cache."""
-        import sqlite3
-
+        """Initialize single-file offline.mbtiles SQLite cache if sqlite3 is available."""
+        try:
+            import sqlite3
+        except ImportError:
+            self.mbtiles_ok = False
+            return
         try:
             with sqlite3.connect(self.mbtiles_path) as con:
                 con.execute(
@@ -834,7 +837,9 @@ class BrickMeshApp:
                     "zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, "
                     "PRIMARY KEY (zoom_level, tile_column, tile_row))"
                 )
+            self.mbtiles_ok = True
         except Exception as exc:
+            self.mbtiles_ok = False
             self.log(f"MBTiles init error: {exc}")
 
     def _mbtiles_files(self):
@@ -853,26 +858,37 @@ class BrickMeshApp:
         return files
 
     def _read_tile_bytes(self, z, xt, yt):
-        """Read tile bytes from any .mbtiles in tiles/ or legacy PNG fallback."""
-        import sqlite3
+        """Read tile bytes from .mbtiles (if sqlite3 exists), .zip packs, or PNG fallback."""
+        if getattr(self, "mbtiles_ok", False):
+            import sqlite3
 
-        tms_y = (2 ** z - 1) - yt
-        for db_path in self._mbtiles_files():
-            try:
-                with sqlite3.connect(db_path) as con:
-                    row = con.execute(
-                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                        (z, xt, tms_y),
-                    ).fetchone()
-                    if row is None:
+            tms_y = (2 ** z - 1) - yt
+            for db_path in self._mbtiles_files():
+                try:
+                    with sqlite3.connect(db_path) as con:
                         row = con.execute(
                             "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                            (z, xt, yt),
+                            (z, xt, tms_y),
                         ).fetchone()
-                    if row and row[0]:
-                        return bytes(row[0])
-            except Exception:
-                pass
+                        if row is None:
+                            row = con.execute(
+                                "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                                (z, xt, yt),
+                            ).fetchone()
+                        if row and row[0]:
+                            return bytes(row[0])
+                except Exception:
+                    pass
+        try:
+            for fn in sorted(os.listdir(self.tiles_dir)):
+                if fn.lower().endswith(".zip"):
+                    zp = os.path.join(self.tiles_dir, fn)
+                    with zipfile.ZipFile(zp, "r") as zf:
+                        for key in (f"{z}/{xt}/{yt}.png", f"{z}_{xt}_{yt}.png"):
+                            if key in zf.namelist():
+                                return zf.read(key)
+        except Exception:
+            pass
         png_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
         if os.path.exists(png_path):
             try:
@@ -883,16 +899,24 @@ class BrickMeshApp:
         return None
 
     def _store_tile_bytes(self, z, xt, yt, data):
-        """Save tile bytes into single-file offline.mbtiles (TMS row order)."""
-        import sqlite3
+        """Save tile bytes into offline.mbtiles if sqlite3 exists, else PNG in tiles/."""
+        if getattr(self, "mbtiles_ok", False):
+            import sqlite3
 
-        tms_y = (2 ** z - 1) - yt
+            tms_y = (2 ** z - 1) - yt
+            try:
+                with sqlite3.connect(self.mbtiles_path) as con:
+                    con.execute(
+                        "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
+                        (z, xt, tms_y, data),
+                    )
+                return
+            except Exception:
+                pass
+        png_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
         try:
-            with sqlite3.connect(self.mbtiles_path) as con:
-                con.execute(
-                    "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
-                    (z, xt, tms_y, data),
-                )
+            with open(png_path, "wb") as f:
+                f.write(data)
         except Exception:
             pass
 
