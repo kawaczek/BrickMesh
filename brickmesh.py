@@ -716,7 +716,7 @@ class BrickMeshApp:
                 payload = getattr(res, "payload", res)
                 if isinstance(payload, dict) and "reason" not in payload:
                     contacts = payload
-            if isinstance(contacts, dict):
+            if isinstance(contacts, dict) and contacts:
                 self.nodes_list = [
                     f"{v.get('adv_name', k[:8])} ({k[:8]})"
                     for k, v in contacts.items()
