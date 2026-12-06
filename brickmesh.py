@@ -112,18 +112,33 @@ def save_ble_config(address, pin="123456"):
         json.dump({"address": address, "pin": pin}, f, indent=2)
 
 
+CHAT_HISTORY_PATH = os.path.join(APP_DIR, "chat_history.json")
+SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzędzia", "Konsola"]
+
+
+def haversine_km(lat1, lon1, lat2, lon2):
+    """Return great-circle distance in km between two WGS84 coordinates."""
+    import math
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
 def load_settings():
     """Load persisted app settings from settings.json."""
     if not os.path.exists(SETTINGS_PATH):
-        return {"protocol": "MeshCore", "preset_idx": 0}
+        return {"protocol": "MeshCore", "preset_idx": 0, "lang": "EN"}
     with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def save_settings(protocol, preset_idx):
+def save_settings(protocol, preset_idx, lang="EN"):
     """Persist app settings to settings.json."""
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump({"protocol": protocol, "preset_idx": preset_idx}, f, indent=2)
+        json.dump({"protocol": protocol, "preset_idx": preset_idx, "lang": lang}, f, indent=2)
 
 
 def get_role_description(name):
@@ -163,17 +178,22 @@ class BrickMeshApp:
         self.selected_idx = 0
         self.status_line = "Ready. Connect XIAO via USB-C or BLE."
         self.logs = ["BrickMesh initialized."]
-        self.messages = ["[System] Waiting for MeshCore connection..."]
+        self.messages = self._load_chat_history()
         self.catalog = load_catalog()
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
         self.ble_pin = "123456"
         _st = load_settings()
         self.protocol = _st.get("protocol", "MeshCore")
+        self.lang = _st.get("lang", "EN")
         self.nodes_list = []
         self.node_targets = {}
+        self.unread_dm = {}
         self.chat_target = None
         self.node_coords = {}
+        self.self_lat = None
+        self.self_lon = None
+        self._map_loading = False
         self.map_surf = None
         self.map_zoom = 11
         self.map_lat = 52.731
@@ -186,12 +206,15 @@ class BrickMeshApp:
         self.rssi_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
+        self.last_rx_snr = None
         self.preset_idx = _st.get("preset_idx", 0) % len(RADIO_PRESETS)
         self.busy = False
         self.mc = None
         self.mt = None
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
+        if self.serial_ports:
+            self.run_in_thread(self.connect_usb_meshcore)
 
         # On-screen keyboard & tab menu state
         self.osk_open = False
@@ -350,14 +373,38 @@ class BrickMeshApp:
                     "tx": f"{info.get('tx_power', '--')} dBm",
                     "key": str(info.get("public_key", "--"))[:16] + "...",
                 }
+                slat = info.get("adv_lat", 0.0)
+                slon = info.get("adv_lon", 0.0)
+                if slat and slon and abs(float(slat)) > 0.01:
+                    self.self_lat, self.self_lon = float(slat), float(slon)
             name = info.get("name", "MeshCore") if isinstance(info, dict) else "MeshCore"
             self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
+            self._save_chat_history()
             self.log(f"Connected to {name} ({port})")
+
+            def _resolve_sender(prefix):
+                for _ent, (nm, tid) in self.node_targets.items():
+                    if isinstance(tid, str) and prefix and tid.lower().startswith(prefix.lower()):
+                        return nm
+                return prefix[:6] if prefix else "Node"
 
             def _on_rx(event):
                 self.last_rx_ts = time.monotonic()
-                txt = getattr(event, "payload", {}).get("text", str(event))
-                self.messages.append(f"[RX] {txt}")
+                p = getattr(event, "payload", None) or {}
+                txt = p.get("text", str(event)) if isinstance(p, dict) else str(event)
+                snr = p.get("SNR") if isinstance(p, dict) else None
+                if snr is not None:
+                    self.last_rx_snr = snr
+                snr_s = f" ({snr:+.1f}dB)" if snr is not None else ""
+                if isinstance(p, dict) and (p.get("type") == "PRIV" or "pubkey_prefix" in p):
+                    sender = _resolve_sender(p.get("pubkey_prefix", ""))
+                    line = f"[DM {sender}{snr_s}] {txt}"
+                    if not (self.tab_idx == 1 and self.chat_target and self.chat_target[0] == sender):
+                        self.unread_dm[sender] = self.unread_dm.get(sender, 0) + 1
+                else:
+                    line = f"[Pub{snr_s}] {txt}"
+                self.messages.append(line)
+                self._save_chat_history()
 
             def _on_adv(event):
                 self.last_rx_ts = time.monotonic()
@@ -371,7 +418,9 @@ class BrickMeshApp:
                     nm = c.get("adv_name", pk[:8] if pk else "Node")
                     ts = c.get("last_advert") or c.get("lastmod") or 0
                     seen = self._format_last_seen(ts)
-                    entry = f"{nm} ({pk[:6]}) - {seen}" if pk else f"{nm} - {seen}"
+                    plen = c.get("out_path_len", -1)
+                    hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
+                    entry = f"{nm} ({pk[:6]}){hop_s} - {seen}" if pk else f"{nm}{hop_s} - {seen}"
                     prefix = f"({pk[:6]})" if pk else nm
                     self.nodes_list = [e for e in self.nodes_list if prefix not in e]
                     self.nodes_list.append(entry)
@@ -381,7 +430,7 @@ class BrickMeshApp:
                     lon = c.get("adv_lon", 0.0)
                     if lat and lon and abs(lat) > 0.01:
                         self.node_coords[nm] = (float(lat), float(lon))
-                        if len(self.node_coords) == 1:
+                        if len(self.node_coords) == 1 and self.self_lat is None:
                             self.map_lat, self.map_lon = float(lat), float(lon)
 
             try:
@@ -484,6 +533,29 @@ class BrickMeshApp:
                 self.log(f"Sent: {text}")
 
         asyncio.run_coroutine_threadsafe(_send(), self._loop)
+        self._save_chat_history()
+
+    @staticmethod
+    def _load_chat_history():
+        """Load recent chat messages from chat_history.json."""
+        if not os.path.exists(CHAT_HISTORY_PATH):
+            return ["[System] Waiting for MeshCore connection..."]
+        try:
+            with open(CHAT_HISTORY_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list) and data:
+                return [str(m) for m in data[-100:]]
+        except Exception:
+            pass
+        return ["[System] Waiting for MeshCore connection..."]
+
+    def _save_chat_history(self):
+        """Persist recent chat messages to chat_history.json."""
+        try:
+            with open(CHAT_HISTORY_PATH, "w", encoding="utf-8") as f:
+                json.dump(self.messages[-100:], f, ensure_ascii=False)
+        except Exception:
+            pass
 
     def refresh_github_catalog(self):
         """Fetch latest Xiao_S3_WIO *-merged.bin releases from meshcore-dev/MeshCore."""
@@ -786,7 +858,9 @@ class BrickMeshApp:
                         nm = v.get("adv_name", k[:8])
                         ts = v.get("last_advert") or v.get("lastmod") or 0
                         seen = self._format_last_seen(ts)
-                        entry = f"{nm} ({k[:6]}) - {seen}"
+                        plen = v.get("out_path_len", -1)
+                        hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
+                        entry = f"{nm} ({k[:6]}){hop_s} - {seen}"
                         rows.append((ts, entry, nm, k))
                 rows.sort(key=lambda r: r[0], reverse=True)
                 self.nodes_list = [r[1] for r in rows]
@@ -961,8 +1035,16 @@ class BrickMeshApp:
         import io
         import math
 
+        self._map_loading = True
+        try:
+            self._download_map_tile_impl(precache_zooms, io, math)
+        finally:
+            self._map_loading = False
+
+    def _download_map_tile_impl(self, precache_zooms, io, math):
+        """Inner map tile loader and zoom pyramid pre-cacher."""
+
         def _render_current():
-            z = self.map_zoom
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
             yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
@@ -985,6 +1067,7 @@ class BrickMeshApp:
 
         _render_current()
         if not precache_zooms:
+            self._map_loading = False
             return
 
         pyramid = [
@@ -1009,6 +1092,7 @@ class BrickMeshApp:
                     except Exception:
                         pass
         _render_current()
+        self._map_loading = False
         self.log(f"MBTiles ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
     def run_range_ping(self):
@@ -1180,6 +1264,7 @@ class BrickMeshApp:
             elif sel <= len(self.nodes_list):
                 entry = self.nodes_list[sel - 1]
                 self.chat_target = self.node_targets.get(entry, (entry, entry))
+                self.unread_dm.pop(self.chat_target[0], None)
                 self.tab_idx = 1
                 self.selected_idx = 0
                 self.log(f"DM target: {self.chat_target[0]}")
@@ -1189,7 +1274,7 @@ class BrickMeshApp:
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 4
+                sel = self.selected_idx % 5
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -1211,12 +1296,16 @@ class BrickMeshApp:
                 elif sel == 2:
                     self.protocol = "MeshCore"
                     self.selected_idx = 0
-                    save_settings(self.protocol, self.preset_idx)
+                    save_settings(self.protocol, self.preset_idx, self.lang)
                     self.log("Switched to MeshCore")
+                elif sel == 3:
+                    self.lang = "PL" if self.lang == "EN" else "EN"
+                    save_settings(self.protocol, self.preset_idx, self.lang)
+                    self.log(f"Language: {self.lang}")
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
             else:
-                sel = self.selected_idx % 6
+                sel = self.selected_idx % 7
                 if sel == 0:
                     self.osk_mode = "name"
                     self.draft_text = "BrickMesh"
@@ -1240,9 +1329,13 @@ class BrickMeshApp:
                 elif sel == 4:
                     self.protocol = "Meshtastic"
                     self.selected_idx = 0
-                    save_settings(self.protocol, self.preset_idx)
+                    save_settings(self.protocol, self.preset_idx, self.lang)
                     self.serial_ports = detect_serial_ports()
                     self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
+                elif sel == 5:
+                    self.lang = "PL" if self.lang == "EN" else "EN"
+                    save_settings(self.protocol, self.preset_idx, self.lang)
+                    self.log(f"Language: {self.lang}")
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
         elif self.tab_idx == 5:  # Flash & Range
@@ -1290,6 +1383,14 @@ class BrickMeshApp:
                 if dx != 0 or dy != 0:
                     self.map_lon += dx * step
                     self.map_lat -= dy * step
+                    if self.map_surf is not None and not self._map_loading:
+                        import math
+                        n = 2 ** self.map_zoom
+                        cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
+                        cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
+                        ox, oy = self.map_origin_px
+                        if abs(cpx - ox - 384) > 200 or abs(cpy - oy - 384) > 200:
+                            self.run_in_thread(self.download_map_tile, False)
                 return
             if dx < 0:
                 self.focus = "sidebar"
@@ -1431,7 +1532,8 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
-        for idx, tname in enumerate(SHORT_TABS):
+        tab_labels = SHORT_TABS_PL if self.lang == "PL" else SHORT_TABS
+        for idx, tname in enumerate(tab_labels):
             active = idx == self.tab_idx
             if active:
                 pygame.draw.rect(self.screen, proto_col, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
@@ -1522,7 +1624,10 @@ class BrickMeshApp:
                     (idx == 0 and self.chat_target is None)
                     or (1 <= idx <= len(self.nodes_list) and self.chat_target is not None and self.node_targets.get(item) == self.chat_target)
                 )
-                label = f"* {item}" if is_active else f"  {item}"
+                nm_key = self.node_targets.get(item, (item, ""))[0]
+                u_cnt = self.unread_dm.get(nm_key, 0) if 1 <= idx <= len(self.nodes_list) else 0
+                badge_u = f" [{u_cnt}!]" if u_cnt else ""
+                label = (f"* {item}" if is_active else f"  {item}") + badge_u
                 is_sel = idx == sel and self.focus == "content"
                 if is_sel:
                     pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, list_w, 24), border_radius=6)
@@ -1560,6 +1665,13 @@ class BrickMeshApp:
                 clip_prev = self.screen.get_clip()
                 self.screen.set_clip(pygame.Rect(mx, my, mw, mh))
                 self.screen.blit(self.map_surf, (mx - src_x, my - src_y))
+                if self.self_lat is not None and self.self_lon is not None:
+                    spx = ((self.self_lon + 180.0) / 360.0 * n) * 256
+                    spy = ((1.0 - math.asinh(math.tan(math.radians(self.self_lat))) / math.pi) / 2.0 * n) * 256
+                    ysx = int(mx + (spx - cpx) + mw // 2)
+                    ysy = int(my + (spy - cpy) + mh // 2)
+                    pygame.draw.circle(self.screen, (77, 166, 255), (ysx, ysy), 7)
+                    pygame.draw.circle(self.screen, TEXT_COLOR, (ysx, ysy), 7, 2)
                 for nm, (nlat, nlon) in self.node_coords.items():
                     npx = ((nlon + 180.0) / 360.0 * n) * 256
                     npy = ((1.0 - math.asinh(math.tan(math.radians(nlat))) / math.pi) / 2.0 * n) * 256
@@ -1567,7 +1679,8 @@ class BrickMeshApp:
                     sy = int(my + (npy - cpy) + mh // 2)
                     pygame.draw.circle(self.screen, WARN_COLOR, (sx, sy), 6)
                     pygame.draw.circle(self.screen, BG_COLOR, (sx, sy), 6, 2)
-                    lbl = self.font_sm.render(nm[:14], True, TEXT_COLOR)
+                    d_txt = f" {haversine_km(self.self_lat, self.self_lon, nlat, nlon):.1f}km" if (self.self_lat is not None and self.self_lon is not None) else ""
+                    lbl = self.font_sm.render(f"{nm[:12]}{d_txt}", True, TEXT_COLOR)
                     pygame.draw.rect(self.screen, BG_COLOR, (sx + 8, sy - 10, lbl.get_width() + 6, 20), border_radius=4)
                     self.screen.blit(lbl, (sx + 11, sy - 9))
                 self.screen.set_clip(clip_prev)
@@ -1582,6 +1695,7 @@ class BrickMeshApp:
                     "Set Region: EU_868",
                     "Set Modem: LONG_FAST",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
+                    f"Language: {self.lang} (Press [A] to switch)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             else:
@@ -1592,6 +1706,7 @@ class BrickMeshApp:
                     "Radio Manual (MHz,BW,SF,CR)...",
                     "Save Preset to XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
+                    f"Language: {self.lang} (Press [A] to switch)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             sel = self.selected_idx % len(cfg_items)
@@ -1711,8 +1826,9 @@ class BrickMeshApp:
             ctx_hint = "[A] Pre-cache  [X/Y] Zoom  [D-Pad] Pan  [B] Back"
         else:
             ctx_hint = "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
+        snr_lbl = f" SNR:{self.last_rx_snr:+.1f}" if self.last_rx_snr is not None else ""
         hints_surf = self.font_sm.render(
-            f"{ctx_hint}  |  Adv:{adv_s} RX:{rx_s}", True, MUTED_COLOR
+            f"{ctx_hint} | Adv:{adv_s} RX:{rx_s}{snr_lbl}", True, MUTED_COLOR
         )
         self.screen.blit(hints_surf, (20, h - 62))
         status_surf = self.font_sm.render(
