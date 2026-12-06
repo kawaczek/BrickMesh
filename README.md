@@ -1,12 +1,14 @@
 # BrickMesh — by kawak.pl
 
-Off-grid **MeshCore** & **Meshtastic** communicator, mIRC-style chat, GPS bearing radar, offline map viewer, and USB firmware flasher for **Trimui Brick** running **Knulli**, paired with **Seeed XIAO ESP32-S3 + Wio-SX1262**.
+Off-grid **MeshCore** & **Meshtastic** communicator, mIRC-style chat, GPS bearing radar, offline map viewer, and USB firmware flasher for **Trimui Brick** running **Knulli / PortMaster**, paired with **Seeed XIAO ESP32-S3 + Wio-SX1262**.
+
+> **Vibecoded with Gemini 4 Hydrogen** | Tested on **Knulli** & **PortMaster** (`/userdata/roms/ports/BrickMesh.sh`).
 
 ---
 
 ## 1. How It Works & What It Runs On
 
-- **Handheld:** Trimui Brick running **Knulli** (Linux `4.9.191`, AArch64, `/userdata` on exFAT).
+- **Handheld:** Trimui Brick running **Knulli** (Linux `4.9.191`, AArch64, `/userdata` on exFAT) — runs directly from **PortMaster / Ports**.
 - **Radio:** Seeed Studio **XIAO ESP32-S3 + Wio-SX1262** (`USB VID:PID 303a:1001` or `2886:0059`).
 - **Why BrickMesh is special on Knulli:**
   - Knulli's stripped kernel does **not** include `cdc_acm.ko` or `usbserial.ko`, so `/dev/ttyACM0` never appears. BrickMesh solves this completely in userspace using **`pyusb` + `libusb-1.0.so`** (`usb_cdc_serial.py`) with a dedicated USB I/O reader thread.
@@ -17,7 +19,7 @@ Off-grid **MeshCore** & **Meshtastic** communicator, mIRC-style chat, GPS bearin
 ## 2. What You Need
 
 ### Hardware
-1. **Trimui Brick** with **Knulli** firmware.
+1. **Trimui Brick** with **Knulli** (or **PortMaster**).
 2. **USB-C data cable** (or USB-C OTG adapter/hub) — *must support data, not charge-only*.
 3. **Seeed XIAO ESP32-S3 + Wio-SX1262** LoRa module (with 868/915 MHz antenna attached before powering on!).
 4. *(Optional)* MicroSD / Wi-Fi connection on Trimui Brick for the one-time dependency & map download.
@@ -35,12 +37,12 @@ Installed automatically by BrickMesh (`Settings → [Wi-Fi] Install Dependencies
 
 ## 3. Step-by-Step Installation & Setup
 
-### Step 1: Copy App Files to Trimui Brick
+### Step 1: Copy App Files to Trimui Brick (Knulli / PortMaster)
 1. Copy the `BrickMesh/` folder to:
    ```text
    /userdata/system/apps/BrickMesh/
    ```
-2. Create the Ports launcher `/userdata/roms/ports/BrickMesh.sh`:
+2. Create the Ports / PortMaster launcher `/userdata/roms/ports/BrickMesh.sh`:
    ```sh
    #!/bin/sh
    exec /userdata/system/apps/BrickMesh/launch.sh
@@ -49,14 +51,13 @@ Installed automatically by BrickMesh (`Settings → [Wi-Fi] Install Dependencies
 
 ### Step 2: Install Dependencies (One-Time, Wi-Fi)
 1. Enable Wi-Fi on Trimui Brick in Knulli settings.
-2. Launch **BrickMesh** from **Ports**.
+2. Launch **BrickMesh** from **Ports / PortMaster**.
 3. Press **`Menu`** → select **`Settings`** → press **`A`**.
 4. Select **`[Wi-Fi] Install Dependencies (lib/)`** and press **`A`**.
 5. Wait ~30–60 seconds while BrickMesh downloads the pure-Python & `aarch64` wheels from PyPI into `BrickMesh/lib/`.
 6. Check `Menu → Console` (or `Status` window) for `Dependencies installed in lib/!`.
 
 ### Step 3: Flash XIAO Firmware (Optional)
-If your XIAO does not have MeshCore/Meshtastic firmware yet:
 1. Plug the XIAO into Trimui Brick via USB-C.
 2. Open **`Menu` → `Tools` → `[Wi-Fi] Refresh GitHub Firmware List`**.
 3. Pick **`MeshCore Companion Radio USB`** (or `Repeater`, `Room Server`, `Meshtastic`) and press **`A`** to flash.
@@ -84,26 +85,7 @@ If your XIAO does not have MeshCore/Meshtastic firmware yet:
 
 ---
 
-## 5. Features Overview
-
-- **mIRC-style Chat (`Chat`):**
-  - Switchable windows (`Status`, `#Public`, `#Rooms`, DMs) with unread `*` highlights and persistent `chat_history.json`.
-  - Right-side **Contacts / Nicklist** sorted: `Status` → `#Public` → `#Rooms` (`#`) → `Repeaters` (`-`) → `Users` → `@You`.
-  - Slash commands in keyboard: `/advert`, `/ping`, `/trace`, `/login <password>`, `/clear`.
-- **On-Screen Keyboard (OSK):**
-  - Lowercase by default, `SHIFT` toggle (`UPPERCASE` & symbols), `[X]` Shift, `[Y]` Space, `[B]` Backspace.
-- **Contact Context Menu (`[Y]`):**
-  - Open Chat / DM, **Traceroute (Path Discovery)**, **Show on Map**, **Login to Room**, **Reset Routing Path**.
-- **Nodes & Compass Radar (`Nodes`):**
-  - Shows last-seen time, hop count (`Xh`), and a **real geographic GPS bearing/distance radar** centered on your location.
-- **Offline OSM Maps (`Map`):**
-  - Supports **MBTiles** (`.mbtiles`), `.zip` tile packs, and `.png` tiles (`tiles/`), zoom `z=6..19`, auto-loading from cache when offline, and manual crosshair location picker (`[Start]`).
-- **Customization (`Settings`):**
-  - Switch protocol (`MeshCore` / `Meshtastic`), language (`EN / PL`), and font size (`14pt–24pt`).
-
----
-
-## 6. Importing Contacts & Room Servers
+## 5. Importing Contacts & Room Servers
 
 Create `/userdata/system/apps/BrickMesh/contacts_import.txt`:
 ```text
@@ -116,8 +98,38 @@ To log into a Room Server: highlight `#Gorzow Room` in Contacts → press **`Y`*
 
 ---
 
-## 7. Troubleshooting
+## 6. Polski Tutorial (Knulli / PortMaster)
 
-- **USB not detected (`USB Ports: None`):** Try flipping/replacing the USB-C cable or OTG adapter (must carry data lines). Check `Menu → Device → Connect USB (Auto)`.
-- **Map looks blank offline:** Press **`A`** once while on Wi-Fi in the `Map` tab to pre-cache `z=8..19` into `tiles/`, or drop a `.mbtiles` / `.zip` pack into `tiles/`.
-- **Logs:** Check `/userdata/system/apps/BrickMesh/brickmesh.log` or the **`Status`** window in Chat.
+> **BrickMesh by kawak.pl** — aplikacja **vibecoded z Gemini 4 Hydrogen**. Działa na konsoli **Trimui Brick** z systemem **Knulli** i uruchamia się bez problemu z poziomu **PortMaster / Ports**.
+
+### Co jest potrzebne?
+1. **Trimui Brick** z systemem **Knulli** (lub **PortMaster**).
+2. **Moduł LoRa Seeed XIAO ESP32-S3 + Wio-SX1262** z przykręconą anteną 868/915 MHz.
+3. **Kabel USB-C z transmisją danych** (albo adapter/hub OTG — nie sam kabel do ładowania).
+4. **Wi-Fi w konsoli** (tylko raz, do pobrania zależności Pythona do folderu `lib/` oraz kafelków mapy).
+
+### Instalacja krok po kroku
+1. Skopiuj folder `BrickMesh/` na kartę SD do:
+   ```text
+   /userdata/system/apps/BrickMesh/
+   ```
+2. Wrzuć skrypt startowy `/userdata/roms/ports/BrickMesh.sh` (widoczny w **Ports / PortMaster**):
+   ```sh
+   #!/bin/sh
+   exec /userdata/system/apps/BrickMesh/launch.sh
+   ```
+3. Uruchom **BrickMesh** z menu **Ports / PortMaster**.
+4. Przy pierwszym uruchomieniu (z włączonym Wi-Fi):
+   - Naciśnij **`Menu`** → wejdź w **`Settings`** (`Ustawienia`) → wybierz **`[Wi-Fi] Install Dependencies (lib/)`** i naciśnij **`A`**.
+   - Aplikacja sama pobierze bez `pip` wszystkie paczki (`pyserial`, `pyusb`, `esptool`, `bleak`, `meshcore`, `meshtastic`, `apsw` do map `.mbtiles`) prosto do `BrickMesh/lib/`.
+5. Jeśli XIAO nie ma jeszcze firmware'u: wejdź w **`Menu` → `Tools` → `[Wi-Fi] Refresh GitHub Firmware List`** i wgraj np. `MeshCore Companion Radio USB` przyciskiem **`A`**.
+6. W **`Settings`** ustaw swój region (`EU/UK Narrow 869.618 MHz`), język (`PL / EN`) oraz rozmiar czcionki (`14pt–24pt`).
+
+### Obsługa w skrócie
+- **Czat w stylu mIRC:** po prawej stronie masz listę kontaktów (`Status`, `#Public`, `#Pokoje`, `-Repeatery`, `Użytkownicy`, `@Ty`).
+  - **`D-Pad Prawo / Lewo`** — przejście między oknem czatu a listą kontaktów.
+  - **`Y` na kontakcie** — menu kontekstowe (`Open Chat`, `Traceroute`, `Show on Map`, `Login to Room`, `Reset Path`).
+  - **`X` / `Y` w oknie czatu** — szybkie przełączanie otwartych okien (`Status`, `#Public`, `#Gorzow Room`, DM).
+  - **Komendy z klawiatury:** `/advert`, `/ping`, `/trace`, `/login <hasło>`, `/clear`.
+- **Mapa offline (`Map`):** naciśnij **`A`** na Wi-Fi, aby zapisać kafelki `z=8..19` do cache (`tiles/`). Możesz też wrzucić duży plik `.mbtiles` lub `.zip` do `tiles/`. Przycisk **`Start`** na mapie zapisuje środek celownika jako Twoją pozycję (`YOU`).
+- **Wyjście z aplikacji:** kombinacja **`Select + Start`**.

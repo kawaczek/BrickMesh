@@ -2278,6 +2278,7 @@ class BrickMeshApp:
             about_lines = [
                 ("MeshCore & Meshtastic communicator + flasher for Trimui Brick (Knulli).", TEXT_COLOR),
                 ("Hardware: Seeed XIAO ESP32-S3 + Wio-SX1262 (userspace pyusb CDC-ACM).", MUTED_COLOR),
+                ("Platform: Trimui Brick (Knulli / PortMaster) | Vibecoded with Gemini 4 Hydrogen.", MUTED_COLOR),
                 ("", TEXT_COLOR),
                 ("Controls:", proto_col),
                 ("  [Menu] Open Tabs   [A] Confirm / Open   [B] Back / Cancel", TEXT_COLOR),
