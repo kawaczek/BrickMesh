@@ -189,9 +189,10 @@ class BrickMeshApp:
         self.font_sm = pygame.font.SysFont("dejavusansmono", 18)
 
         self.running = True
-        self.tab_idx = 0
-        self.focus = "sidebar"  # "sidebar" or "content"
+        self.tab_idx = 1
+        self.focus = "content"  # "content" or "nicklist"
         self.selected_idx = 0
+        self.nick_idx = 0
         self.status_line = "Ready. Connect XIAO via USB-C or BLE."
         self.logs = ["BrickMesh initialized."]
         self.messages = self._load_chat_history()
@@ -1379,6 +1380,23 @@ class BrickMeshApp:
         if self.status_popup:
             self.status_popup = False
             return
+        if self.preset_popup:
+            p = RADIO_PRESETS[self.preset_idx]
+            if self.mc is not None:
+                async def _apply_p():
+                    await self.mc.commands.set_radio(p[1], p[2], p[3], p[4])
+                    await self.mc.commands.set_tx_power(22)
+                asyncio.run_coroutine_threadsafe(_apply_p(), self._loop)
+            self.log(f"Preset: {p[0]} ({p[1]} MHz, 22dBm)")
+            save_settings(self.protocol, self.preset_idx, self.lang)
+            self.preset_popup = False
+            return
+        if self.menu_open:
+            self.tab_idx = self.menu_idx % len(TABS)
+            self.selected_idx = 0
+            self.menu_open = False
+            self.focus = "content"
+            return
         if self.osk_open:
             self.handle_osk_action()
             return
@@ -1440,19 +1458,34 @@ class BrickMeshApp:
             else:
                 name, addr = self.ble_devices[sel - 6]
                 self.run_in_thread(self.connect_ble_device, name, addr)
-        elif self.tab_idx == 1:  # Mesh Chat
-            total = 2 + len(QUICK_MESSAGES)
+        elif self.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
+            if self.focus == "nicklist":
+                n_items = ["#Public (Ch 0)"] + self.nodes_list
+                nsel = self.nick_idx % len(n_items)
+                if nsel == 0:
+                    self.chat_target = None
+                    self.unread_dm.pop("#Public", None)
+                    self.log("Target: #Public (Ch 0)")
+                else:
+                    entry = self.nodes_list[nsel - 1]
+                    self.chat_target = self.node_targets.get(entry, (entry, entry))
+                    nm = self.chat_target[0]
+                    if nm not in self.chat_channels:
+                        self.chat_channels.append(nm)
+                    self.unread_dm.pop(nm, None)
+                    self.log(f"Target: {nm}")
+                self.focus = "content"
+                self.selected_idx = 0
+                return
+            total = 1 + len(QUICK_MESSAGES)
             sel = self.selected_idx % total
             if sel == 0:
                 self.osk_mode = "msg"
                 self.osk_open = True
                 self.osk_row = 0
                 self.osk_col = 0
-            elif sel == 1:
-                self.tab_idx = 2
-                self.selected_idx = 0
             else:
-                self.send_mesh_message(QUICK_MESSAGES[sel - 2])
+                self.send_mesh_message(QUICK_MESSAGES[sel - 1])
         elif self.tab_idx == 2:  # Nodes & Contacts
             total = len(self.nodes_list) + 4
             sel = self.selected_idx % total
@@ -1590,32 +1623,33 @@ class BrickMeshApp:
                 self.osk_col = (self.osk_col + dx) % len(rows[self.osk_row])
             return
 
-        if self.focus == "sidebar":
-            if dy != 0:
-                self.tab_idx = (self.tab_idx + dy) % len(TABS)
-                self.selected_idx = 0
+        if self.tab_idx == 3:  # Offline Map pan
+            step = 180.0 / (2 ** self.map_zoom)
+            if dx != 0 or dy != 0:
+                self.map_lon += dx * step
+                self.map_lat -= dy * step
+                if self.map_surf is not None and not self._map_loading:
+                    import math
+                    n = 2 ** self.map_zoom
+                    cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
+                    cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
+                    ox, oy = self.map_origin_px
+                    if abs(cpx - ox - 384) > 200 or abs(cpy - oy - 384) > 200:
+                        self.run_in_thread(self.download_map_tile, False)
+            return
+        if self.tab_idx == 1:
             if dx > 0:
+                self.focus = "nicklist"
+            elif dx < 0:
                 self.focus = "content"
-                self.selected_idx = 0
-        else:
-            if self.tab_idx == 3:  # Offline Map pan
-                step = 180.0 / (2 ** self.map_zoom)
-                if dx != 0 or dy != 0:
-                    self.map_lon += dx * step
-                    self.map_lat -= dy * step
-                    if self.map_surf is not None and not self._map_loading:
-                        import math
-                        n = 2 ** self.map_zoom
-                        cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
-                        cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
-                        ox, oy = self.map_origin_px
-                        if abs(cpx - ox - 384) > 200 or abs(cpy - oy - 384) > 200:
-                            self.run_in_thread(self.download_map_tile, False)
-                return
-            if dx < 0:
-                self.focus = "sidebar"
             elif dy != 0:
-                self.selected_idx = max(0, self.selected_idx + dy)
+                if self.focus == "nicklist":
+                    self.nick_idx = max(0, self.nick_idx + dy)
+                else:
+                    self.selected_idx = max(0, self.selected_idx + dy)
+            return
+        if dy != 0:
+            self.selected_idx = max(0, self.selected_idx + dy)
 
     def handle_events(self):
         """Process keyboard and gamepad/D-pad events."""
@@ -1653,10 +1687,12 @@ class BrickMeshApp:
                         self.flash_popup = None
                     elif self.preset_popup:
                         self.preset_popup = False
+                    elif self.menu_open:
+                        self.menu_open = False
                     elif self.osk_open:
                         self.draft_text = self.draft_text[:-1]
-                    elif self.focus == "content":
-                        self.focus = "sidebar"
+                    elif self.focus == "nicklist":
+                        self.focus = "content"
                 elif event.button == 6 and self.osk_open:  # X in OSK -> Shift
                     self.osk_shift = not self.osk_shift
                 elif event.button == 7 and self.osk_open:  # Y in OSK -> Space
@@ -1689,6 +1725,13 @@ class BrickMeshApp:
                             self.run_in_thread(self.download_map_tile, False)
                         else:
                             self.log(f"No GPS coords for {nm}")
+                elif event.button == 14 and self.tab_idx == 1 and self.focus == "nicklist":  # Select -> Trace from Chat nicklist
+                    n_items = ["#Public (Ch 0)"] + self.nodes_list
+                    nsel = self.nick_idx % len(n_items)
+                    if 1 <= nsel <= len(self.nodes_list):
+                        entry = self.nodes_list[nsel - 1]
+                        nm, tid = self.node_targets.get(entry, (entry, entry))
+                        self.run_in_thread(self.run_traceroute, nm, tid)
                 elif event.button == 14 and self.tab_idx == 2:  # Select -> Traceroute selected node
                     total = len(self.nodes_list) + 4
                     idx_n = self.selected_idx % total
@@ -1751,16 +1794,16 @@ class BrickMeshApp:
         w, h = self.screen.get_size()
         self.screen.fill(BG_COLOR)
 
-        # Modern Split-Pane Layout: Left Sidebar (Tabs) + Right Content Card
-        sidebar_w = 195
-        content_x = sidebar_w + 24
-        content_w = w - content_x - 16
+        # Full-Width Layout (Main Menu is on [Menu] button; Chat has right-side Contacts!)
+        content_x = 14
+        content_w = w - 28
 
         # Header Bar
         proto_col = ACCENT_COLOR if self.protocol == "MeshCore" else (77, 166, 255)
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 10, w - 28, 48), border_radius=10)
         pygame.draw.rect(self.screen, CARD_BORDER, (14, 10, w - 28, 48), 1, border_radius=10)
-        title = self.font_md.render("BrickMesh", True, proto_col)
+        tab_labels = SHORT_TABS_PL if self.lang == "PL" else SHORT_TABS
+        title = self.font_md.render(f"BrickMesh  |  {tab_labels[self.tab_idx]}", True, proto_col)
         self.screen.blit(title, (28, 22))
 
         if self.busy:
@@ -1781,26 +1824,20 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, proto_col, (px_pill, 20, pw_pill, 28), border_radius=14)
         self.screen.blit(p_surf, (px_pill + 9, 24))
 
-        # Left Sidebar Card
-        sb_border = proto_col if self.focus == "sidebar" else CARD_BORDER
-        pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
-        pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
-        sy = 82
-        tab_labels = SHORT_TABS_PL if self.lang == "PL" else SHORT_TABS
-        for idx, tname in enumerate(tab_labels):
-            active = idx == self.tab_idx
-            if active:
-                pygame.draw.rect(self.screen, proto_col, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
-                tcol = BG_COLOR
-            else:
-                tcol = TEXT_COLOR
-            self.screen.blit(self.font_sm.render(tname, True, tcol), (32, sy + 2))
-            sy += 42
-
-        # Right Content Card
-        ct_border = proto_col if self.focus == "content" else CARD_BORDER
-        pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
-        pygame.draw.rect(self.screen, ct_border, (content_x, 68, content_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
+        # Main Content Area
+        if self.tab_idx == 1:  # mIRC Split: Left Chat + Right Contacts Nicklist
+            nick_w = 248
+            chat_w = content_w - nick_w - 10
+            nick_x = content_x + chat_w + 10
+            ch_border = proto_col if self.focus == "content" else CARD_BORDER
+            nk_border = proto_col if self.focus == "nicklist" else CARD_BORDER
+            pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, chat_w, h - 144), border_radius=10)
+            pygame.draw.rect(self.screen, ch_border, (content_x, 68, chat_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
+            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, 68, nick_w, h - 144), border_radius=10)
+            pygame.draw.rect(self.screen, nk_border, (nick_x, 68, nick_w, h - 144), 2 if self.focus == "nicklist" else 1, border_radius=10)
+        else:
+            pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
+            pygame.draw.rect(self.screen, proto_col, (content_x, 68, content_w, h - 144), 1, border_radius=10)
 
         y = 84
         cx = content_x + 16
@@ -1831,47 +1868,73 @@ class BrickMeshApp:
             y += 24
             st = self.xiao_status
             self.screen.blit(self.font_sm.render(f"XIAO: {st['name']} | {st['freq']} | TX {st['tx']}", True, MUTED_COLOR), (cx, y))
-        elif self.tab_idx == 1:  # mIRC-style Mesh Chat
+        elif self.tab_idx == 1:  # mIRC-style Mesh Chat + Right Contacts Nicklist
+            nick_w = 248
+            chat_w = content_w - nick_w - 10
+            nick_x = content_x + chat_w + 10
             cur_chan = self.chat_target[0] if self.chat_target else "#Public"
             tx = cx
-            for ch_name in self.chat_channels[-4:]:
+            for ch_name in self.chat_channels[-5:]:
                 is_cur = ch_name == cur_chan
                 u = self.unread_dm.get(ch_name, 0)
                 lbl = f" {ch_name}{'*' if u else ''} "
                 csurf = self.font_sm.render(lbl, True, BG_COLOR if is_cur else (WARN_COLOR if u else MUTED_COLOR))
                 cw_t = csurf.get_width() + 6
-                pygame.draw.rect(self.screen, proto_col if is_cur else BG_COLOR, (tx - 2, y - 2, cw_t, 24), border_radius=5)
-                if not is_cur:
-                    pygame.draw.rect(self.screen, CARD_BORDER, (tx - 2, y - 2, cw_t, 24), 1, border_radius=5)
-                self.screen.blit(csurf, (tx + 1, y + 1))
+                if tx + cw_t < content_x + chat_w - 8:
+                    pygame.draw.rect(self.screen, proto_col if is_cur else BG_COLOR, (tx - 2, y - 2, cw_t, 24), border_radius=5)
+                    if not is_cur:
+                        pygame.draw.rect(self.screen, CARD_BORDER, (tx - 2, y - 2, cw_t, 24), 1, border_radius=5)
+                    self.screen.blit(csurf, (tx + 1, y + 1))
                 tx += cw_t + 6
             y += 30
             buf = self.chat_buffers.get(cur_chan, self.messages)
-            for msg in buf[-9:]:
+            for msg in buf[-11:]:
                 if "<You>" in msg:
                     mcol = proto_col
                 elif msg.startswith("* "):
                     mcol = WARN_COLOR
                 else:
                     mcol = TEXT_COLOR
-                self.screen.blit(self.font_sm.render(msg[:62], True, mcol), (cx, y))
+                self.screen.blit(self.font_sm.render(msg[:64], True, mcol), (cx, y))
                 y += 23
-            y = max(y + 6, h - 256)
-            actions = ["Write Message (Keyboard)...", "Switch Target (Nodes)..."] + [
-                f"Quick: {m}" for m in QUICK_MESSAGES
-            ]
+            y = max(y + 6, h - 224)
+            actions = ["Write Message (Keyboard)..."] + [f"Quick: {m}" for m in QUICK_MESSAGES]
             sel = self.selected_idx % len(actions)
             for idx, act in enumerate(actions):
                 if y > h - 98:
                     break
                 is_sel = idx == sel and self.focus == "content"
                 if is_sel:
-                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 23), border_radius=6)
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, chat_w - 22, 23), border_radius=6)
                     color = BG_COLOR
                 else:
                     color = proto_col if idx == sel else MUTED_COLOR
                 self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
                 y += 24
+
+            # Right-side mIRC Contacts / Nicklist
+            ny = 82
+            nx = nick_x + 12
+            self.screen.blit(self.font_sm.render(f"Contacts ({len(self.nodes_list)})", True, proto_col), (nx, ny))
+            ny += 28
+            n_items = ["#Public (Ch 0)"] + self.nodes_list
+            nsel = self.nick_idx % len(n_items)
+            max_n = 15
+            nstart = max(0, min(nsel - max_n + 1, len(n_items) - max_n))
+            for idx in range(nstart, min(len(n_items), nstart + max_n)):
+                item = n_items[idx]
+                nm_key = "#Public" if idx == 0 else self.node_targets.get(item, (item, ""))[0]
+                is_act = (idx == 0 and self.chat_target is None) or (idx > 0 and self.chat_target is not None and self.chat_target[0] == nm_key)
+                u_cnt = self.unread_dm.get(nm_key, 0) if idx > 0 else 0
+                lbl = f"{'*' if is_act else ' '} {nm_key[:16]}{f' [{u_cnt}!]' if u_cnt else ''}"
+                is_sel = idx == nsel and self.focus == "nicklist"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (nx - 4, ny - 2, nick_w - 16, 22), border_radius=5)
+                    ncol = BG_COLOR
+                else:
+                    ncol = proto_col if is_act else (WARN_COLOR if u_cnt else TEXT_COLOR)
+                self.screen.blit(self.font_sm.render(lbl, True, ncol), (nx, ny))
+                ny += 24
         elif self.tab_idx == 2:  # Nodes & Contacts
             self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Map)", True, proto_col), (cx, y))
             y += 34
@@ -2145,10 +2208,8 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (0, h - 68, w, 68))
         adv_s = f"{int(time.monotonic() - self.last_advert_ts)}s" if self.last_advert_ts else "--"
         rx_s = f"{int(time.monotonic() - self.last_rx_ts)}s" if self.last_rx_ts else "--"
-        if self.focus == "sidebar":
-            ctx_hint = "[D-Pad] Tab  [A/Right] Open  [Menu] QuickJump  [Sel+Start] Exit"
-        elif self.tab_idx == 1:
-            ctx_hint = "[A] Send  [X/Y] Switch Win  [B] Back"
+        if self.tab_idx == 1:
+            ctx_hint = "[Right] Contacts  [A] Open  [Sel] Trace  [Menu] Tabs" if self.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
         elif self.tab_idx == 2:
             ctx_hint = "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
         elif self.tab_idx == 3:
