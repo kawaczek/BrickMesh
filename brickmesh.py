@@ -235,7 +235,7 @@ class BrickMeshApp:
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         if self.serial_ports:
             self.run_in_thread(self.connect_usb_meshcore)
-        self.run_in_thread(self.download_map_tile, False, True)
+        threading.Thread(target=self.download_map_tile, args=(False, True), daemon=True).start()
 
         # On-screen keyboard & tab menu state
         self.osk_open = False
