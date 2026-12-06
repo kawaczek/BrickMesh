@@ -1183,11 +1183,12 @@ class BrickMeshApp:
             nonlocal added
             for ln in lines:
                 parts = [p.strip() for p in ln.replace(";", ",").split(",")]
-                if len(parts) == 2 and len(parts[1]) >= 64:
+                if len(parts) >= 2 and len(parts[1]) >= 64:
                     nm, pk = parts[0][:31], parts[1][:64].lower()
+                    ctype = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
                     c = {
                         "public_key": pk,
-                        "type": 1,
+                        "type": ctype,
                         "flags": 0,
                         "out_path_len": 255,
                         "out_path_hash_mode": 0,
@@ -1204,6 +1205,24 @@ class BrickMeshApp:
         self.log(f"Imported {added} contacts from contacts_import.txt")
         if added:
             self.refresh_nodes()
+
+    def login_room(self, target_name, target_id, pwd):
+        """Send MeshCore Room Server login command."""
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+        self.log(f"Logging in to Room: {target_name}...")
+
+        async def _login():
+            res = await self.mc.commands.send_login_sync(target_id, pwd, timeout=12)
+            if res is not None:
+                self.messages.append(f"[Room] Logged in to {target_name}")
+                self._save_chat_history()
+                self.log(f"Room Login OK: {target_name}")
+            else:
+                self.log(f"Room Login timeout/denied: {target_name}")
+
+        asyncio.run_coroutine_threadsafe(_login(), self._loop).result(timeout=16)
 
     def export_my_contact(self):
         """Export local XIAO name and public key to my_contact.txt."""
@@ -1279,6 +1298,11 @@ class BrickMeshApp:
                         self.mc.commands.set_name(name_val), self._loop
                     )
                     self.log(f"Node name set: {name_val}")
+            elif self.osk_mode == "room_pw":
+                if self.chat_target is not None:
+                    self.run_in_thread(
+                        self.login_room, self.chat_target[0], self.chat_target[1], self.draft_text.strip()
+                    )
             elif self.osk_mode == "radio":
                 try:
                     parts = [float(x.strip()) for x in self.draft_text.split(",")]
@@ -1469,7 +1493,7 @@ class BrickMeshApp:
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
         elif self.tab_idx == 5:  # Flash & Range
-            total = 3 + len(self.catalog)
+            total = 4 + len(self.catalog)
             sel = self.selected_idx % total
             if sel == 0:
                 self.run_in_thread(self.run_range_ping)
@@ -1479,9 +1503,16 @@ class BrickMeshApp:
                 else:
                     self.log("Select a node in Nodes tab first!")
             elif sel == 2:
+                if self.chat_target is not None:
+                    self.osk_mode = "room_pw"
+                    self.draft_text = ""
+                    self.osk_open = True
+                else:
+                    self.log("Select a Room in Nodes tab first!")
+            elif sel == 3:
                 self.run_in_thread(self.refresh_github_catalog)
             elif self.catalog:
-                item = self.catalog[sel - 3]
+                item = self.catalog[sel - 4]
                 self.run_in_thread(self.download_and_flash, item)
 
     def handle_nav(self, dx, dy):
@@ -1915,9 +1946,11 @@ class BrickMeshApp:
             self.screen.blit(self.font_md.render("Flash XIAO & Range Test", True, proto_col), (cx, y))
             y += 32
             tr_lbl = f"Traceroute -> {self.chat_target[0]}" if self.chat_target else "Traceroute (select node first)"
+            rm_lbl = f"Login to Room -> {self.chat_target[0]}" if self.chat_target else "Login to Room (select Room first)"
             entries = [
                 "Range Test: Ping & Measure RSSI/SNR",
                 tr_lbl,
+                rm_lbl,
                 "[Wi-Fi] Refresh GitHub Firmware List",
             ] + [
                 f"Flash: {item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
@@ -1933,8 +1966,8 @@ class BrickMeshApp:
                     color = proto_col if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(label[:56], True, color), (cx, y))
                 y += 27
-            if sel >= 3 and self.catalog:
-                desc = get_role_description(self.catalog[sel - 3]["name"])
+            if sel >= 4 and self.catalog:
+                desc = get_role_description(self.catalog[sel - 4]["name"])
                 self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 6))
                 y += 26
             for line in self.rssi_history[-4:]:
