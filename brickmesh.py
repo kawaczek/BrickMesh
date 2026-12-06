@@ -704,6 +704,7 @@ class BrickMeshApp:
             "tabulate",
             "packaging",
             "meshtastic",
+            "apsw",
         ]
         for pkg in pkgs:
             self.log(f"Installing {pkg} from PyPI...")
@@ -716,6 +717,12 @@ class BrickMeshApp:
                     if f.get("filename", "").endswith("none-any.whl"):
                         whl_url = f.get("url", "")
                         break
+                if not whl_url:
+                    for f in urls:
+                        fn = f.get("filename", "")
+                        if fn.endswith(".whl") and "aarch64" in fn and ("cp312" in fn or "abi3" in fn) and "musllinux" not in fn:
+                            whl_url = f.get("url", "")
+                            break
                 if not whl_url:
                     for f in urls:
                         fn = f.get("filename", "")
@@ -738,6 +745,7 @@ class BrickMeshApp:
             except Exception as exc:
                 self.log(f"Install {pkg} error: {exc}")
                 return
+        self._init_mbtiles()
         self.log("Dependencies installed in lib/!")
 
     @staticmethod
@@ -820,23 +828,35 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
-    def _init_mbtiles(self):
-        """Initialize single-file offline.mbtiles SQLite cache if sqlite3 is available."""
+    @staticmethod
+    def _open_sqlite(path):
+        """Open SQLite DB using stdlib sqlite3 or apsw from lib/."""
         try:
             import sqlite3
+            return sqlite3.connect(path), True
+        except ImportError:
+            import apsw
+            return apsw.Connection(path), False
+
+    def _init_mbtiles(self):
+        """Initialize single-file offline.mbtiles SQLite cache if sqlite3 or apsw is available."""
+        try:
+            con, is_std = self._open_sqlite(self.mbtiles_path)
         except ImportError:
             self.mbtiles_ok = False
             return
         try:
-            with sqlite3.connect(self.mbtiles_path) as con:
-                con.execute(
-                    "CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT)"
-                )
-                con.execute(
-                    "CREATE TABLE IF NOT EXISTS tiles ("
-                    "zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, "
-                    "PRIMARY KEY (zoom_level, tile_column, tile_row))"
-                )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT)"
+            )
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS tiles ("
+                "zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, "
+                "PRIMARY KEY (zoom_level, tile_column, tile_row))"
+            )
+            if is_std:
+                con.commit()
+            con.close()
             self.mbtiles_ok = True
         except Exception as exc:
             self.mbtiles_ok = False
@@ -858,25 +878,24 @@ class BrickMeshApp:
         return files
 
     def _read_tile_bytes(self, z, xt, yt):
-        """Read tile bytes from .mbtiles (if sqlite3 exists), .zip packs, or PNG fallback."""
+        """Read tile bytes from .mbtiles (sqlite3/apsw), .zip packs, or PNG fallback."""
         if getattr(self, "mbtiles_ok", False):
-            import sqlite3
-
             tms_y = (2 ** z - 1) - yt
             for db_path in self._mbtiles_files():
                 try:
-                    with sqlite3.connect(db_path) as con:
+                    con, _ = self._open_sqlite(db_path)
+                    row = con.execute(
+                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+                        (z, xt, tms_y),
+                    ).fetchone()
+                    if row is None:
                         row = con.execute(
                             "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                            (z, xt, tms_y),
+                            (z, xt, yt),
                         ).fetchone()
-                        if row is None:
-                            row = con.execute(
-                                "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                                (z, xt, yt),
-                            ).fetchone()
-                        if row and row[0]:
-                            return bytes(row[0])
+                    con.close()
+                    if row and row[0]:
+                        return bytes(row[0])
                 except Exception:
                     pass
         try:
@@ -899,17 +918,18 @@ class BrickMeshApp:
         return None
 
     def _store_tile_bytes(self, z, xt, yt, data):
-        """Save tile bytes into offline.mbtiles if sqlite3 exists, else PNG in tiles/."""
+        """Save tile bytes into offline.mbtiles if sqlite3/apsw exists, else PNG in tiles/."""
         if getattr(self, "mbtiles_ok", False):
-            import sqlite3
-
             tms_y = (2 ** z - 1) - yt
             try:
-                with sqlite3.connect(self.mbtiles_path) as con:
-                    con.execute(
-                        "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
-                        (z, xt, tms_y, data),
-                    )
+                con, is_std = self._open_sqlite(self.mbtiles_path)
+                con.execute(
+                    "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
+                    (z, xt, tms_y, data),
+                )
+                if is_std:
+                    con.commit()
+                con.close()
                 return
             except Exception:
                 pass
