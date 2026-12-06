@@ -1046,6 +1046,7 @@ class BrickMeshApp:
         """Inner map tile loader and zoom pyramid pre-cacher."""
 
         def _render_current():
+            z = self.map_zoom
             n = 2 ** z
             xf = (self.map_lon + 180.0) / 360.0 * n
             yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
