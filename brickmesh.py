@@ -170,6 +170,8 @@ class BrickMeshApp:
         _st = load_settings()
         self.protocol = _st.get("protocol", "MeshCore")
         self.nodes_list = []
+        self.node_targets = {}
+        self.chat_target = None
         self.node_coords = {}
         self.map_surf = None
         self.map_zoom = 11
@@ -270,12 +272,7 @@ class BrickMeshApp:
                 self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
             self.messages.append(f"[Meshtastic USB] Connected to {port}")
             self.log(f"Connected to Meshtastic ({port})")
-            if getattr(self.mt, "nodes", None):
-                self.nodes_list = [
-                    f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
-                    for nid, n in self.mt.nodes.items()
-                ]
-                self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
+            self._load_meshtastic_nodes()
             return
 
         self.log(f"Connecting to MeshCore on {port}...")
@@ -373,6 +370,7 @@ class BrickMeshApp:
                     if entry not in self.nodes_list:
                         self.nodes_list.append(entry)
                         self.log(f"Node: {nm}")
+                    self.node_targets[entry] = (nm, pk or entry)
                     lat = c.get("adv_lat", 0.0)
                     lon = c.get("adv_lon", 0.0)
                     if lat and lon and abs(lat) > 0.01:
@@ -446,20 +444,38 @@ class BrickMeshApp:
         if not text.strip():
             return
         self.messages.append(f"[Me] {text}")
+        if not text.strip():
+            return
         if self.protocol == "Meshtastic":
             if self.mt is None:
                 self.log("Not connected to Meshtastic! Press Connect first.")
                 return
-            self.mt.sendText(text)
-            self.log(f"Sent (Meshtastic): {text}")
+            if self.chat_target is not None:
+                target_name, target_id = self.chat_target
+                self.mt.sendText(text, destinationId=target_id)
+                self.messages.append(f"[DM -> {target_name}] {text}")
+                self.log(f"DM -> {target_name}: {text}")
+            else:
+                self.mt.sendText(text)
+                self.messages.append(f"[Pub] {text}")
+                self.log(f"Sent (Meshtastic): {text}")
             return
         if self.mc is None:
             self.log("Not connected! Press Connect first.")
             return
 
+        target = self.chat_target
+
         async def _send():
-            await self.mc.commands.send_chan_msg(0, text)
-            self.log(f"Sent: {text}")
+            if target is not None:
+                target_name, target_id = target
+                await self.mc.commands.send_msg(target_id, text)
+                self.messages.append(f"[DM -> {target_name}] {text}")
+                self.log(f"DM -> {target_name}: {text}")
+            else:
+                await self.mc.commands.send_chan_msg(0, text)
+                self.messages.append(f"[Pub] {text}")
+                self.log(f"Sent: {text}")
 
         asyncio.run_coroutine_threadsafe(_send(), self._loop)
 
@@ -731,14 +747,30 @@ class BrickMeshApp:
                 if isinstance(payload, dict) and "reason" not in payload:
                     contacts = payload
             if isinstance(contacts, dict) and contacts:
-                self.nodes_list = [
-                    f"{v.get('adv_name', k[:8])} ({k[:8]})"
-                    for k, v in contacts.items()
-                    if isinstance(v, dict)
-                ]
+                self.nodes_list = []
+                for k, v in contacts.items():
+                    if isinstance(v, dict):
+                        nm = v.get("adv_name", k[:8])
+                        entry = f"{nm} ({k[:8]})"
+                        self.nodes_list.append(entry)
+                        self.node_targets[entry] = (nm, k)
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
+
+    def _load_meshtastic_nodes(self):
+        """Populate nodes_list and node_targets from Meshtastic nodeDB."""
+        if self.mt is not None and getattr(self.mt, "nodes", None):
+            self.nodes_list = []
+            for nid, n in self.mt.nodes.items():
+                nm = n.get("user", {}).get("longName", str(nid))
+                short = n.get("user", {}).get("shortName", "?")
+                entry = f"{nm} ({short})"
+                self.nodes_list.append(entry)
+                self.node_targets[entry] = (nm, nid)
+            self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
+            return True
+        return False
 
     def refresh_nodes(self):
         """Trigger node list refresh for active protocol."""
@@ -746,13 +778,7 @@ class BrickMeshApp:
             if self.mt is None:
                 self.log("Connect to Meshtastic first!")
                 return
-            if getattr(self.mt, "nodes", None):
-                self.nodes_list = [
-                    f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
-                    for nid, n in self.mt.nodes.items()
-                ]
-                self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
-            else:
+            if not self._load_meshtastic_nodes():
                 self.log("Meshtastic: 0 nodes.")
             return
         if self.mc is None:
@@ -941,7 +967,21 @@ class BrickMeshApp:
                 name, addr = self.ble_devices[idx - 2 - len(QUICK_MESSAGES)]
                 self.run_in_thread(self.connect_ble_device, name, addr)
         elif self.tab_idx == 1:
-            self.run_in_thread(self.refresh_nodes)
+            total = len(self.nodes_list) + 2
+            sel = self.selected_idx % total
+            if sel == 0:
+                self.chat_target = None
+                self.tab_idx = 0
+                self.selected_idx = 1
+                self.log("Target: Channel 0 (Public)")
+            elif sel <= len(self.nodes_list):
+                entry = self.nodes_list[sel - 1]
+                self.chat_target = self.node_targets.get(entry, (entry, entry))
+                self.tab_idx = 0
+                self.selected_idx = 1
+                self.log(f"DM target: {self.chat_target[0]}")
+            else:
+                self.run_in_thread(self.refresh_nodes)
         elif self.tab_idx == 2:
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 3:
@@ -974,13 +1014,7 @@ class BrickMeshApp:
                             self.log("Meshtastic Modem set: LONG_FAST")
                         self.run_in_thread(_set_mod)
                 elif sel == 2:
-                    if self.mt is not None and getattr(self.mt, "nodes", None):
-                        self.nodes_list = [
-                            f"{n.get('user', {}).get('longName', nid)} ({n.get('user', {}).get('shortName', '?')})"
-                            for nid, n in self.mt.nodes.items()
-                        ]
-                        self.log(f"Meshtastic nodes: {len(self.nodes_list)}")
-                    else:
+                    if not self._load_meshtastic_nodes():
                         self.log("No Meshtastic nodes yet.")
                 elif sel == 3:
                     if self.mt is None:
@@ -1134,6 +1168,8 @@ class BrickMeshApp:
                         self.draft_text = self.draft_text[:-1]
                     elif self.focus == "content":
                         self.focus = "sidebar"
+                elif event.button == 6 and self.tab_idx == 1:  # X -> Refresh Nodes
+                    self.run_in_thread(self.refresh_nodes)
                 elif event.button == 6 and self.tab_idx == 2:  # X -> Zoom In
                     self.map_zoom = min(19, self.map_zoom + 1)
                     self.run_in_thread(self.download_map_tile, False)
@@ -1238,6 +1274,9 @@ class BrickMeshApp:
         y = 84
         cx = content_x + 16
         if self.tab_idx == 0:
+            target_lbl = f"To: {self.chat_target[0]} (DM)" if self.chat_target else "To: Channel 0 (Public)"
+            self.screen.blit(self.font_sm.render(target_lbl, True, proto_col), (cx, y))
+            y += 26
             actions = (
                 ["Connect (USB / BLE Scan)", "Open Keyboard..."]
                 + [f"Send: {m}" for m in QUICK_MESSAGES]
@@ -1253,15 +1292,13 @@ class BrickMeshApp:
                     color = proto_col if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
                 y += 26
-            y += 12
-            for msg in self.messages[-6:]:
+            y += 10
+            for msg in self.messages[-5:]:
                 self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (cx, y))
                 y += 24
         elif self.tab_idx == 1:
-            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Refresh)", True, proto_col), (cx, y))
+            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Select  [X] Refresh)", True, proto_col), (cx, y))
             y += 34
-            self.screen.blit(self.font_sm.render("Channel 0: Public", True, TEXT_COLOR), (cx, y))
-            y += 28
             # Mini Node Radar Map on the right side
             rx, ry, rr = w - 110, 175, 70
             pygame.draw.circle(self.screen, BG_COLOR, (rx, ry), rr)
@@ -1274,17 +1311,33 @@ class BrickMeshApp:
                 nx = int(rx + (rr - 16) * math.cos(ang))
                 ny = int(ry + (rr - 16) * math.sin(ang))
                 pygame.draw.circle(self.screen, WARN_COLOR, (nx, ny), 4)
+            items = ["Channel 0: Public"] + self.nodes_list + ["Refresh Nodes"]
+            sel = self.selected_idx % len(items)
+            max_rows = 10
+            start = max(0, min(sel - max_rows + 1, len(items) - max_rows))
+            list_w = content_w - 180
+            for idx in range(start, min(len(items), start + max_rows)):
+                item = items[idx]
+                is_active = (
+                    (idx == 0 and self.chat_target is None)
+                    or (1 <= idx <= len(self.nodes_list) and self.chat_target is not None and self.node_targets.get(item) == self.chat_target)
+                )
+                label = f"* {item}" if is_active else f"  {item}"
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, list_w, 24), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if is_active else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(label, True, color), (cx, y))
+                y += 26
             if not self.nodes_list:
                 empty_msg = (
                     "Connected: 0 nodes in range."
                     if (self.mc is not None or self.mt is not None)
                     else "Not connected. Press Connect in Chat."
                 )
-                self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (cx, y))
-            else:
-                for node in self.nodes_list[:10]:
-                    self.screen.blit(self.font_sm.render(f"- {node}", True, TEXT_COLOR), (cx, y))
-                    y += 24
+                self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (cx, y + 6))
         elif self.tab_idx == 2:
             self.screen.blit(
                 self.font_sm.render(
