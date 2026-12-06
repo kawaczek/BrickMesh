@@ -973,7 +973,16 @@ class BrickMeshApp:
                     self.log("Connect to XIAO first.")
                 else:
                     def _reboot():
-                        asyncio.run_coroutine_threadsafe(self.mc.commands.reboot(), self._loop).result(timeout=5)
+                        async def _do_reb():
+                            try:
+                                await self.mc.commands.reboot()
+                            except Exception:
+                                pass
+                            try:
+                                await self.mc.disconnect()
+                            except Exception:
+                                pass
+                        asyncio.run_coroutine_threadsafe(_do_reb(), self._loop).result(timeout=5)
                         self.mc = None
                         self.log("Rebooting XIAO...")
                     self.run_in_thread(_reboot)
