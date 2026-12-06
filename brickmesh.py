@@ -760,35 +760,39 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
-    def download_map_tile(self):
+    def download_map_tile(self, precache_zooms=True):
         """Download or load cached 3x3 OSM tile grid centered on (map_lat, map_lon)."""
         import math
 
-        zoom = self.map_zoom
-        n = 2 ** zoom
-        xf = (self.map_lon + 180.0) / 360.0 * n
-        yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
-        cx_t, cy_t = int(xf), int(yf)
-        grid = pygame.Surface((768, 768))
-        grid.fill(BG_COLOR)
-        self.log(f"Loading 3x3 OSM map (z={zoom})...")
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                xt, yt = cx_t + dx, cy_t + dy
-                tile_path = os.path.join(self.tiles_dir, f"{zoom}_{xt}_{yt}.png")
-                try:
-                    if not os.path.exists(tile_path):
-                        url = f"https://tile.openstreetmap.org/{zoom}/{xt}/{yt}.png"
-                        req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
-                        with urllib.request.urlopen(req, timeout=6) as r, open(tile_path, "wb") as f:
-                            f.write(r.read())
-                    tile_img = pygame.image.load(tile_path)
-                    grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
-                except Exception:
-                    pass
-        self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
-        self.map_surf = grid
-        self.log(f"Map ready (z={zoom}, {len(self.node_coords)} nodes)")
+        zooms = (self.map_zoom,) if not precache_zooms else sorted(set((9, 10, 11, 12, 13, self.map_zoom)))
+        for z in zooms:
+            n = 2 ** z
+            xf = (self.map_lon + 180.0) / 360.0 * n
+            yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
+            cx_t, cy_t = int(xf), int(yf)
+            if z == self.map_zoom:
+                grid = pygame.Surface((768, 768))
+                grid.fill(BG_COLOR)
+            self.log(f"Caching 3x3 OSM tiles (z={z})...")
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    xt, yt = cx_t + dx, cy_t + dy
+                    tile_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
+                    try:
+                        if not os.path.exists(tile_path):
+                            url = f"https://tile.openstreetmap.org/{z}/{xt}/{yt}.png"
+                            req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
+                            with urllib.request.urlopen(req, timeout=6) as r, open(tile_path, "wb") as f:
+                                f.write(r.read())
+                        if z == self.map_zoom:
+                            tile_img = pygame.image.load(tile_path)
+                            grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
+                    except Exception:
+                        pass
+            if z == self.map_zoom:
+                self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
+                self.map_surf = grid
+        self.log(f"Map cached z=9..13 (now z={self.map_zoom}, {len(self.node_coords)} nodes)")
 
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
@@ -1132,10 +1136,10 @@ class BrickMeshApp:
                         self.focus = "sidebar"
                 elif event.button == 6 and self.tab_idx == 2:  # X -> Zoom In
                     self.map_zoom = min(15, self.map_zoom + 1)
-                    self.run_in_thread(self.download_map_tile)
+                    self.run_in_thread(self.download_map_tile, False)
                 elif event.button == 7 and self.tab_idx == 2:  # Y -> Zoom Out
                     self.map_zoom = max(7, self.map_zoom - 1)
-                    self.run_in_thread(self.download_map_tile)
+                    self.run_in_thread(self.download_map_tile, False)
                 elif event.button == 12:  # Menu button toggles tab menu
                     self.menu_open = not self.menu_open
                     self.menu_idx = self.tab_idx
