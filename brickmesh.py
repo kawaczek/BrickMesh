@@ -322,9 +322,9 @@ class BrickMeshApp:
 
                 mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
-                res = await mc.commands.send_appstart()
+                res = None
                 try:
-                    await mc.commands.set_manual_add_contacts(False)
+                    await asyncio.wait_for(mc.commands.set_manual_add_contacts(False), timeout=3.0)
                 except Exception:
                     pass
             else:
@@ -370,7 +370,7 @@ class BrickMeshApp:
                     pass
             await self._refresh_nodes_async()
 
-        asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=12)
+        asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=25)
 
     def scan_ble_devices(self):
         """Scan for nearby MeshCore BLE devices using bleak."""
