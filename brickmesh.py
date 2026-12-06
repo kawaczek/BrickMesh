@@ -198,7 +198,8 @@ class BrickMeshApp:
         self.logs = ["BrickMesh initialized."]
         self.messages = self._load_chat_history()
         self.chat_buffers = {"#Public": list(self.messages)}
-        self.chat_channels = ["#Public"]
+        self.chat_channels = ["Status", "#Public"]
+        self.status_view = False
         self.catalog = load_catalog()
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
@@ -1538,9 +1539,14 @@ class BrickMeshApp:
                 self.run_in_thread(self.connect_ble_device, name, addr)
         elif self.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
             if self.focus == "nicklist":
-                n_items = ["#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
+                n_items = ["Status", "#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
                 nsel = self.nick_idx % len(n_items)
                 if nsel == 0:
+                    self.status_view = True
+                    self.chat_target = None
+                    self.log("Viewing Status window")
+                elif nsel == 1:
+                    self.status_view = False
                     self.chat_target = None
                     self.unread_dm.pop("#Public", None)
                     self.log("Target: #Public (Ch 0)")
@@ -1548,7 +1554,8 @@ class BrickMeshApp:
                     self.status_popup = True
                     return
                 else:
-                    entry = self.nodes_list[nsel - 1]
+                    self.status_view = False
+                    entry = self.nodes_list[nsel - 2]
                     self.chat_target = self.node_targets.get(entry, (entry, entry))
                     nm = self.chat_target[0]
                     if nm not in self.chat_channels:
@@ -1794,8 +1801,8 @@ class BrickMeshApp:
                         self.contact_menu = None
                     else:
                         if self.tab_idx == 1:
-                            n_items = ["#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
-                            idx_n = self.nick_idx % len(n_items)
+                            n_items = ["Status", "#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
+                            idx_n = (self.nick_idx % len(n_items)) - 1
                         else:
                             t_items = ["Channel 0: Public"] + self.nodes_list + ["Refresh", "Import", "Export"]
                             idx_n = self.selected_idx % len(t_items)
@@ -1805,13 +1812,18 @@ class BrickMeshApp:
                             self.contact_menu = {"name": nm, "id": tid, "idx": 0}
                 elif event.button in (6, 7) and self.tab_idx == 1:  # X/Y in Chat -> Cycle mIRC windows
                     step = 1 if event.button == 6 else -1
-                    cur = self.chat_target[0] if self.chat_target else "#Public"
+                    cur = "Status" if self.status_view else (self.chat_target[0] if self.chat_target else "#Public")
                     if cur not in self.chat_channels:
                         self.chat_channels.append(cur)
                     nxt = self.chat_channels[(self.chat_channels.index(cur) + step) % len(self.chat_channels)]
-                    if nxt == "#Public":
+                    if nxt == "Status":
+                        self.status_view = True
+                        self.chat_target = None
+                    elif nxt == "#Public":
+                        self.status_view = False
                         self.chat_target = None
                     else:
+                        self.status_view = False
                         for _e, (nm, tid) in self.node_targets.items():
                             if nm == nxt:
                                 self.chat_target = (nm, tid)
@@ -1832,10 +1844,10 @@ class BrickMeshApp:
                         else:
                             self.log(f"No GPS coords for {nm}")
                 elif event.button == 14 and self.tab_idx == 1 and self.focus == "nicklist":  # Select -> Trace from Chat nicklist
-                    n_items = ["#Public (Ch 0)"] + self.nodes_list
+                    n_items = ["Status", "#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
                     nsel = self.nick_idx % len(n_items)
-                    if 1 <= nsel <= len(self.nodes_list):
-                        entry = self.nodes_list[nsel - 1]
+                    if 2 <= nsel <= len(self.nodes_list) + 1:
+                        entry = self.nodes_list[nsel - 2]
                         nm, tid = self.node_targets.get(entry, (entry, entry))
                         self.run_in_thread(self.run_traceroute, nm, tid)
                 elif event.button == 14 and self.tab_idx == 2:  # Select -> Traceroute selected node
@@ -1931,21 +1943,16 @@ class BrickMeshApp:
         self.screen.blit(p_surf, (px_pill + 9, 24))
 
         # Main Content Area
-        if self.tab_idx == 1:  # mIRC Split: Left Chat + Right (Status + Contacts)
+        if self.tab_idx == 1:  # mIRC Split: Left Window (Status/Chat) + Right Contacts Nicklist
             nick_w = 248
             chat_w = content_w - nick_w - 10
             nick_x = content_x + chat_w + 10
-            status_h = 128
-            nick_y = 68 + status_h + 8
-            nick_h = h - nick_y - 76
             ch_border = proto_col if self.focus == "content" else CARD_BORDER
             nk_border = proto_col if self.focus == "nicklist" else CARD_BORDER
             pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, chat_w, h - 144), border_radius=10)
             pygame.draw.rect(self.screen, ch_border, (content_x, 68, chat_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
-            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, 68, nick_w, status_h), border_radius=10)
-            pygame.draw.rect(self.screen, CARD_BORDER, (nick_x, 68, nick_w, status_h), 1, border_radius=10)
-            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, nick_y, nick_w, nick_h), border_radius=10)
-            pygame.draw.rect(self.screen, nk_border, (nick_x, nick_y, nick_w, nick_h), 2 if self.focus == "nicklist" else 1, border_radius=10)
+            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, 68, nick_w, h - 144), border_radius=10)
+            pygame.draw.rect(self.screen, nk_border, (nick_x, 68, nick_w, h - 144), 2 if self.focus == "nicklist" else 1, border_radius=10)
         else:
             pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
             pygame.draw.rect(self.screen, proto_col, (content_x, 68, content_w, h - 144), 1, border_radius=10)
@@ -1983,7 +1990,7 @@ class BrickMeshApp:
             nick_w = 248
             chat_w = content_w - nick_w - 10
             nick_x = content_x + chat_w + 10
-            cur_chan = self.chat_target[0] if self.chat_target else "#Public"
+            cur_chan = "Status" if self.status_view else (self.chat_target[0] if self.chat_target else "#Public")
             tx = cx
             for ch_name in self.chat_channels[-5:]:
                 is_cur = ch_name == cur_chan
@@ -1998,17 +2005,27 @@ class BrickMeshApp:
                     self.screen.blit(csurf, (tx + 1, y + 1))
                 tx += cw_t + 6
             y += 30
-            buf = self.chat_buffers.get(cur_chan, self.messages)
-            max_lines = max(8, (h - 165 - y) // 23)
-            for msg in buf[-max_lines:]:
-                if "<You>" in msg:
-                    mcol = proto_col
-                elif msg.startswith("* "):
-                    mcol = WARN_COLOR
-                else:
-                    mcol = TEXT_COLOR
-                self.screen.blit(self.font_sm.render(msg[:64], True, mcol), (cx, y))
-                y += 23
+            if self.status_view:
+                st = self.xiao_status
+                hdr_s = f"* XIAO: {st['name']} | {st['freq']} | TX {st['tx']} | USB: {', '.join(self.serial_ports) or 'None'}"
+                self.screen.blit(self.font_sm.render(hdr_s[:64], True, proto_col), (cx, y))
+                y += 26
+                max_lines = max(8, (h - 165 - y) // 23)
+                for ln in self.logs[-max_lines:]:
+                    self.screen.blit(self.font_sm.render(ln[:64], True, MUTED_COLOR), (cx, y))
+                    y += 23
+            else:
+                buf = self.chat_buffers.get(cur_chan, self.messages)
+                max_lines = max(8, (h - 165 - y) // 23)
+                for msg in buf[-max_lines:]:
+                    if "<You>" in msg:
+                        mcol = proto_col
+                    elif msg.startswith("* "):
+                        mcol = WARN_COLOR
+                    else:
+                        mcol = TEXT_COLOR
+                    self.screen.blit(self.font_sm.render(msg[:64], True, mcol), (cx, y))
+                    y += 23
             iy = h - 110
             is_sel = self.focus == "content"
             if is_sel:
@@ -2020,38 +2037,28 @@ class BrickMeshApp:
                 color = TEXT_COLOR
             self.screen.blit(self.font_sm.render("> Write Message ([A] Open Keyboard)...", True, color), (cx, iy))
 
-            # Right-top Status Window
-            sx = nick_x + 12
-            sy = 78
-            self.screen.blit(self.font_sm.render("Status", True, proto_col), (sx, sy))
-            sy += 24
-            st = self.xiao_status
-            st_lines = [
-                f"{st['name'][:18]}",
-                f"{st['freq']} {st['tx']}",
-                f"USB: {', '.join(self.serial_ports) or 'None'}"[:22],
-                f"{self.logs[-1]}"[:22],
-            ]
-            for sln in st_lines:
-                self.screen.blit(self.font_sm.render(sln, True, MUTED_COLOR), (sx, sy))
-                sy += 21
-
-            # Right-bottom mIRC Contacts / Nicklist (#Rooms, -Repeaters, Users, @You)
-            ny = 68 + status_h + 18
+            # Right-side mIRC Contacts / Nicklist (Status, #Public, #Rooms, -Repeaters, Users, @You)
+            ny = 82
             nx = nick_x + 12
             self.screen.blit(self.font_sm.render(f"Contacts ({len(self.nodes_list) + 1})", True, proto_col), (nx, ny))
-            ny += 26
+            ny += 28
             self_lbl = f"@{self.xiao_status['name']} (You)"
-            n_items = ["#Public (Ch 0)"] + self.nodes_list + [self_lbl]
+            n_items = ["Status", "#Public (Ch 0)"] + self.nodes_list + [self_lbl]
             nsel = self.nick_idx % len(n_items)
-            max_n = 10
+            max_n = 15
             nstart = max(0, min(nsel - max_n + 1, len(n_items) - max_n))
             for idx in range(nstart, min(len(n_items), nstart + max_n)):
                 item = n_items[idx]
                 is_self_row = idx == len(n_items) - 1
-                nm_key = item if (idx == 0 or is_self_row) else self.node_targets.get(item, (item, ""))[0]
-                is_act = (idx == 0 and self.chat_target is None) or (0 < idx < len(n_items) - 1 and self.chat_target is not None and self.chat_target[0] == nm_key)
-                u_cnt = self.unread_dm.get(nm_key, 0) if 0 < idx < len(n_items) - 1 else 0
+                is_status_row = idx == 0
+                is_pub_row = idx == 1
+                nm_key = item if (is_status_row or is_pub_row or is_self_row) else self.node_targets.get(item, (item, ""))[0]
+                is_act = (
+                    (is_status_row and self.status_view)
+                    or (is_pub_row and not self.status_view and self.chat_target is None)
+                    or (not is_status_row and not is_pub_row and not is_self_row and not self.status_view and self.chat_target is not None and self.chat_target[0] == nm_key)
+                )
+                u_cnt = self.unread_dm.get(nm_key, 0) if (2 <= idx < len(n_items) - 1) else 0
                 lbl = f"{'*' if is_act else ' '} {nm_key[:16]}{f' [{u_cnt}!]' if u_cnt else ''}"
                 is_sel = idx == nsel and self.focus == "nicklist"
                 if is_sel:
