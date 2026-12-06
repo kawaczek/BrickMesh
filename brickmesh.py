@@ -453,6 +453,7 @@ class BrickMeshApp:
                     prefix = f"({pk[:6]})" if pk else dname
                     self.nodes_list = [e for e in self.nodes_list if prefix not in e]
                     self.nodes_list.append(entry)
+                    self.nodes_list.sort(key=self._node_group_key)
                     self.node_targets[entry] = (dname, pk or entry)
                     self.log(f"Node: {dname} ({seen})")
                     lat = c.get("adv_lat", 0.0)
@@ -880,6 +881,15 @@ class BrickMeshApp:
         self.log("Dependencies installed in lib/!")
 
     @staticmethod
+    def _node_group_key(entry):
+        """Sort key: #Rooms (0), -Repeaters (1), Users (2)."""
+        if entry.startswith("#"):
+            return (0, entry.lower())
+        if entry.startswith("-"):
+            return (1, entry.lower())
+        return (2, entry.lower())
+
+    @staticmethod
     def _format_node_name(nm, ctype=1):
         """Prefix Room Servers with # and Repeaters with - (mIRC style)."""
         try:
@@ -927,17 +937,18 @@ class BrickMeshApp:
                 for k, v in contacts.items():
                     if isinstance(v, dict):
                         nm = v.get("adv_name", k[:8])
-                        dname = self._format_node_name(nm, v.get("type", 1))
+                        ctype_i = int(v.get("type", 1) or 1)
+                        dname = self._format_node_name(nm, ctype_i)
                         ts = v.get("last_advert") or v.get("lastmod") or 0
                         seen = self._format_last_seen(ts)
                         plen = v.get("out_path_len", -1)
                         hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
                         entry = f"{dname} ({k[:6]}){hop_s} - {seen}"
-                        rows.append((ts, entry, dname, k))
-                rows.sort(key=lambda r: r[0], reverse=True)
-                self.nodes_list = [r[1] for r in rows]
-                for _, entry, nm, k in rows:
-                    self.node_targets[entry] = (nm, k)
+                        rows.append((0 if ctype_i == 3 else (1 if ctype_i == 2 else 2), -ts, entry, dname, k))
+                rows.sort(key=lambda r: (r[0], r[1], r[2].lower()))
+                self.nodes_list = [r[2] for r in rows]
+                for _, _, entry, dname, k in rows:
+                    self.node_targets[entry] = (dname, k)
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
@@ -1475,12 +1486,15 @@ class BrickMeshApp:
                 self.run_in_thread(self.connect_ble_device, name, addr)
         elif self.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
             if self.focus == "nicklist":
-                n_items = ["#Public (Ch 0)"] + self.nodes_list
+                n_items = ["#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
                 nsel = self.nick_idx % len(n_items)
                 if nsel == 0:
                     self.chat_target = None
                     self.unread_dm.pop("#Public", None)
                     self.log("Target: #Public (Ch 0)")
+                elif nsel == len(n_items) - 1:
+                    self.status_popup = True
+                    return
                 else:
                     entry = self.nodes_list[nsel - 1]
                     self.chat_target = self.node_targets.get(entry, (entry, entry))
@@ -1919,27 +1933,29 @@ class BrickMeshApp:
                 color = TEXT_COLOR
             self.screen.blit(self.font_sm.render("> Write Message ([A] Open Keyboard)...", True, color), (cx, iy))
 
-            # Right-side mIRC Contacts / Nicklist
+            # Right-side mIRC Contacts / Nicklist (#Rooms, -Repeaters, Users, @You)
             ny = 82
             nx = nick_x + 12
-            self.screen.blit(self.font_sm.render(f"Contacts ({len(self.nodes_list)})", True, proto_col), (nx, ny))
+            self.screen.blit(self.font_sm.render(f"Contacts ({len(self.nodes_list) + 1})", True, proto_col), (nx, ny))
             ny += 28
-            n_items = ["#Public (Ch 0)"] + self.nodes_list
+            self_lbl = f"@{self.xiao_status['name']} (You)"
+            n_items = ["#Public (Ch 0)"] + self.nodes_list + [self_lbl]
             nsel = self.nick_idx % len(n_items)
             max_n = 15
             nstart = max(0, min(nsel - max_n + 1, len(n_items) - max_n))
             for idx in range(nstart, min(len(n_items), nstart + max_n)):
                 item = n_items[idx]
-                nm_key = "#Public" if idx == 0 else self.node_targets.get(item, (item, ""))[0]
-                is_act = (idx == 0 and self.chat_target is None) or (idx > 0 and self.chat_target is not None and self.chat_target[0] == nm_key)
-                u_cnt = self.unread_dm.get(nm_key, 0) if idx > 0 else 0
+                is_self_row = idx == len(n_items) - 1
+                nm_key = item if (idx == 0 or is_self_row) else self.node_targets.get(item, (item, ""))[0]
+                is_act = (idx == 0 and self.chat_target is None) or (0 < idx < len(n_items) - 1 and self.chat_target is not None and self.chat_target[0] == nm_key)
+                u_cnt = self.unread_dm.get(nm_key, 0) if 0 < idx < len(n_items) - 1 else 0
                 lbl = f"{'*' if is_act else ' '} {nm_key[:16]}{f' [{u_cnt}!]' if u_cnt else ''}"
                 is_sel = idx == nsel and self.focus == "nicklist"
                 if is_sel:
                     pygame.draw.rect(self.screen, proto_col, (nx - 4, ny - 2, nick_w - 16, 22), border_radius=5)
                     ncol = BG_COLOR
                 else:
-                    ncol = proto_col if is_act else (WARN_COLOR if u_cnt else TEXT_COLOR)
+                    ncol = proto_col if (is_act or is_self_row) else (WARN_COLOR if u_cnt else TEXT_COLOR)
                 self.screen.blit(self.font_sm.render(lbl, True, ncol), (nx, ny))
                 ny += 24
         elif self.tab_idx == 2:  # Nodes & Contacts
