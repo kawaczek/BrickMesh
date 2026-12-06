@@ -319,7 +319,7 @@ class BrickMeshApp:
                     meshtastic.serial_interface.SerialInterface._set_hupcl_with_termios = orig_hupcl
             else:
                 self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
-            self.messages.append(f"[Meshtastic USB] Connected to {port}")
+            self.status_line = f"Meshtastic USB: {port}"
             self.log(f"Connected to Meshtastic ({port})")
             self._load_meshtastic_nodes()
             return
@@ -401,8 +401,7 @@ class BrickMeshApp:
                 if self.self_lat is None and slat and slon and abs(float(slat)) > 0.01:
                     self.self_lat, self.self_lon = float(slat), float(slon)
             name = info.get("name", "MeshCore") if isinstance(info, dict) else "MeshCore"
-            self.messages.append(f"[MeshCore USB] Connected: {name} ({port})")
-            self._save_chat_history()
+            self.status_line = f"MeshCore USB: {name} ({port})"
             self.log(f"Connected to {name} ({port})")
 
             def _resolve_sender(prefix):
@@ -1932,16 +1931,21 @@ class BrickMeshApp:
         self.screen.blit(p_surf, (px_pill + 9, 24))
 
         # Main Content Area
-        if self.tab_idx == 1:  # mIRC Split: Left Chat + Right Contacts Nicklist
+        if self.tab_idx == 1:  # mIRC Split: Left Chat + Right (Status + Contacts)
             nick_w = 248
             chat_w = content_w - nick_w - 10
             nick_x = content_x + chat_w + 10
+            status_h = 128
+            nick_y = 68 + status_h + 8
+            nick_h = h - nick_y - 76
             ch_border = proto_col if self.focus == "content" else CARD_BORDER
             nk_border = proto_col if self.focus == "nicklist" else CARD_BORDER
             pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, chat_w, h - 144), border_radius=10)
             pygame.draw.rect(self.screen, ch_border, (content_x, 68, chat_w, h - 144), 2 if self.focus == "content" else 1, border_radius=10)
-            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, 68, nick_w, h - 144), border_radius=10)
-            pygame.draw.rect(self.screen, nk_border, (nick_x, 68, nick_w, h - 144), 2 if self.focus == "nicklist" else 1, border_radius=10)
+            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, 68, nick_w, status_h), border_radius=10)
+            pygame.draw.rect(self.screen, CARD_BORDER, (nick_x, 68, nick_w, status_h), 1, border_radius=10)
+            pygame.draw.rect(self.screen, PANEL_COLOR, (nick_x, nick_y, nick_w, nick_h), border_radius=10)
+            pygame.draw.rect(self.screen, nk_border, (nick_x, nick_y, nick_w, nick_h), 2 if self.focus == "nicklist" else 1, border_radius=10)
         else:
             pygame.draw.rect(self.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
             pygame.draw.rect(self.screen, proto_col, (content_x, 68, content_w, h - 144), 1, border_radius=10)
@@ -2016,15 +2020,31 @@ class BrickMeshApp:
                 color = TEXT_COLOR
             self.screen.blit(self.font_sm.render("> Write Message ([A] Open Keyboard)...", True, color), (cx, iy))
 
-            # Right-side mIRC Contacts / Nicklist (#Rooms, -Repeaters, Users, @You)
-            ny = 82
+            # Right-top Status Window
+            sx = nick_x + 12
+            sy = 78
+            self.screen.blit(self.font_sm.render("Status", True, proto_col), (sx, sy))
+            sy += 24
+            st = self.xiao_status
+            st_lines = [
+                f"{st['name'][:18]}",
+                f"{st['freq']} {st['tx']}",
+                f"USB: {', '.join(self.serial_ports) or 'None'}"[:22],
+                f"{self.logs[-1]}"[:22],
+            ]
+            for sln in st_lines:
+                self.screen.blit(self.font_sm.render(sln, True, MUTED_COLOR), (sx, sy))
+                sy += 21
+
+            # Right-bottom mIRC Contacts / Nicklist (#Rooms, -Repeaters, Users, @You)
+            ny = 68 + status_h + 18
             nx = nick_x + 12
             self.screen.blit(self.font_sm.render(f"Contacts ({len(self.nodes_list) + 1})", True, proto_col), (nx, ny))
-            ny += 28
+            ny += 26
             self_lbl = f"@{self.xiao_status['name']} (You)"
             n_items = ["#Public (Ch 0)"] + self.nodes_list + [self_lbl]
             nsel = self.nick_idx % len(n_items)
-            max_n = 15
+            max_n = 10
             nstart = max(0, min(nsel - max_n + 1, len(n_items) - max_n))
             for idx in range(nstart, min(len(n_items), nstart + max_n)):
                 item = n_items[idx]
