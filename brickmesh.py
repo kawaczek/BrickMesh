@@ -41,7 +41,8 @@ MUTED_COLOR = (142, 154, 178)
 WARN_COLOR = (245, 180, 75)
 ERR_COLOR = (235, 87, 87)
 
-TABS = ["Mesh Chat", "Nodes & Channels", "Map", "Flash XIAO", "Range Test", "Config & Status", "Console"]
+TABS = ["Device & Link", "Mesh Chat", "Nodes & Contacts", "Offline Map", "Radio & Settings", "Flash & Range", "Console Logs"]
+SHORT_TABS = ["Device", "Chat", "Nodes", "Map", "Settings", "Tools", "Console"]
 RADIO_PRESETS = [
     ("EU/UK Narrow", 869.618, 62.5, 8, 8),
     ("EU/UK Wide", 869.525, 250.0, 11, 5),
@@ -1094,97 +1095,101 @@ class BrickMeshApp:
         if self.status_popup:
             self.status_popup = False
             return
-        if self.status_popup:
-            pw, ph = 520, 230
-            px, py = (w - pw) // 2, (h - ph) // 2
-            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
-            pygame.draw.rect(self.screen, proto_col, (px, py, pw, ph), 2, border_radius=10)
-            self.screen.blit(self.font_md.render("XIAO Device Status ([A/B] Close)", True, proto_col), (px + 20, py + 14))
-            st = self.xiao_status
-            lines = [
-                f"Name:   {st['name']}",
-                f"Radio:  {st['freq']} | BW {st['bw']} | SF {st['sf']} | CR {st['cr']}",
-                f"TX Pwr: {st['tx']}",
-                f"Key:    {st['key']}",
-                f"USB:    {', '.join(self.serial_ports) or 'None'} | Nodes: {len(self.nodes_list)}",
-            ]
-            sy = py + 56
-            for ln in lines:
-                self.screen.blit(self.font_sm.render(ln, True, TEXT_COLOR), (px + 20, sy))
-                sy += 30
-        if self.preset_popup:
-            p = RADIO_PRESETS[self.preset_idx]
-            if self.mc is not None:
-                async def _apply_p():
-                    await self.mc.commands.set_radio(p[1], p[2], p[3], p[4])
-                    await self.mc.commands.set_tx_power(22)
-                asyncio.run_coroutine_threadsafe(_apply_p(), self._loop)
-            self.log(f"Preset: {p[0]} ({p[1]} MHz, 22dBm)")
-            save_settings(self.protocol, self.preset_idx)
-            self.preset_popup = False
-            return
-        if self.flash_popup is not None:
-            if self.flash_popup.get("done"):
-                self.flash_popup = None
-            return
-        if self.menu_open:
-            self.tab_idx = self.menu_idx % len(TABS)
-            self.selected_idx = 0
-            self.menu_open = False
-            self.focus = "content"
-            return
-        if self.focus == "sidebar":
-            self.focus = "content"
-            self.selected_idx = 0
-            return
         if self.osk_open:
             self.handle_osk_action()
             return
 
-        if self.tab_idx == 0:
-            total = len(QUICK_MESSAGES) + 2 + len(self.ble_devices)
-            idx = self.selected_idx % total
-            if idx == 0:
+        if self.tab_idx == 0:  # Device & Link
+            total = 6 + len(self.ble_devices)
+            sel = self.selected_idx % total
+            if sel == 0:
                 self.run_in_thread(self.connect_usb_meshcore)
-            elif idx == 1:
+            elif sel == 1:
+                self.run_in_thread(self.scan_ble_devices)
+            elif sel == 2:
+                def _disc():
+                    if self.mc is not None:
+                        try:
+                            asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=3)
+                        except Exception:
+                            pass
+                        self.mc = None
+                    self.mt = None
+                    self.log("Disconnected.")
+                self.run_in_thread(_disc)
+            elif sel == 3:
+                self.status_popup = True
+                if self.mc is not None:
+                    def _read_info():
+                        async def _do():
+                            try:
+                                await asyncio.wait_for(self.mc.commands.send_appstart(), timeout=3.0)
+                            except Exception:
+                                pass
+                        asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=6)
+                    self.run_in_thread(_read_info)
+            elif sel == 4:
+                self.run_in_thread(self.apply_config_action, 2)
+            elif sel == 5:
+                if self.protocol == "Meshtastic":
+                    if self.mt is None:
+                        self.log("Connect to Meshtastic first.")
+                    else:
+                        self.run_in_thread(lambda: (self.mt.localNode.reboot(), self.log("Rebooting XIAO...")))
+                elif self.mc is None:
+                    self.log("Connect to XIAO first.")
+                else:
+                    def _reboot():
+                        async def _do_reb():
+                            try:
+                                await self.mc.commands.reboot()
+                            except Exception:
+                                pass
+                            try:
+                                await self.mc.disconnect()
+                            except Exception:
+                                pass
+                        asyncio.run_coroutine_threadsafe(_do_reb(), self._loop).result(timeout=5)
+                        self.mc = None
+                        self.log("Rebooting XIAO...")
+                    self.run_in_thread(_reboot)
+            else:
+                name, addr = self.ble_devices[sel - 6]
+                self.run_in_thread(self.connect_ble_device, name, addr)
+        elif self.tab_idx == 1:  # Mesh Chat
+            total = 2 + len(QUICK_MESSAGES)
+            sel = self.selected_idx % total
+            if sel == 0:
+                self.osk_mode = "msg"
                 self.osk_open = True
                 self.osk_row = 0
                 self.osk_col = 0
-            elif idx < 2 + len(QUICK_MESSAGES):
-                msg = QUICK_MESSAGES[idx - 2]
-                self.send_mesh_message(msg)
+            elif sel == 1:
+                self.tab_idx = 2
+                self.selected_idx = 0
             else:
-                name, addr = self.ble_devices[idx - 2 - len(QUICK_MESSAGES)]
-                self.run_in_thread(self.connect_ble_device, name, addr)
-        elif self.tab_idx == 1:
+                self.send_mesh_message(QUICK_MESSAGES[sel - 2])
+        elif self.tab_idx == 2:  # Nodes & Contacts
             total = len(self.nodes_list) + 2
             sel = self.selected_idx % total
             if sel == 0:
                 self.chat_target = None
-                self.tab_idx = 0
-                self.selected_idx = 1
+                self.tab_idx = 1
+                self.selected_idx = 0
                 self.log("Target: Channel 0 (Public)")
             elif sel <= len(self.nodes_list):
                 entry = self.nodes_list[sel - 1]
                 self.chat_target = self.node_targets.get(entry, (entry, entry))
-                self.tab_idx = 0
-                self.selected_idx = 1
+                self.tab_idx = 1
+                self.selected_idx = 0
                 self.log(f"DM target: {self.chat_target[0]}")
             else:
                 self.run_in_thread(self.refresh_nodes)
-        elif self.tab_idx == 2:
+        elif self.tab_idx == 3:  # Offline Map
             self.run_in_thread(self.download_map_tile)
-        elif self.tab_idx == 3:
-            if self.selected_idx == 0:
-                self.run_in_thread(self.refresh_github_catalog)
-            elif self.catalog:
-                item = self.catalog[(self.selected_idx - 1) % len(self.catalog)]
-                self.run_in_thread(self.download_and_flash, item)
-        elif self.tab_idx == 4:
-            self.run_in_thread(self.run_range_ping)
-        elif self.tab_idx == 5:
+        elif self.tab_idx == 4:  # Radio & Settings
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 6
+                sel = self.selected_idx % 4
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -1204,81 +1209,52 @@ class BrickMeshApp:
                             self.log("Meshtastic Modem set: LONG_FAST")
                         self.run_in_thread(_set_mod)
                 elif sel == 2:
-                    if not self._load_meshtastic_nodes():
-                        self.log("No Meshtastic nodes yet.")
-                elif sel == 3:
-                    if self.mt is None:
-                        self.log("Connect to Meshtastic first.")
-                    else:
-                        self.run_in_thread(lambda: (self.mt.localNode.reboot(), self.log("Rebooting XIAO...")))
-                elif sel == 4:
                     self.protocol = "MeshCore"
                     self.selected_idx = 0
                     save_settings(self.protocol, self.preset_idx)
                     self.log("Switched to MeshCore")
                 else:
                     self.run_in_thread(self.install_dependencies_wifi)
-                return
-            sel = self.selected_idx % 9
-            if sel == 0:
-                self.osk_mode = "name"
-                self.draft_text = "BrickMesh"
-                self.osk_open = True
-            elif sel == 1:
-                self.preset_popup = True
-            elif sel == 2:
-                self.osk_mode = "radio"
-                p = RADIO_PRESETS[self.preset_idx]
-                self.draft_text = f"{p[1]},{p[2]},{p[3]},{p[4]}"
-                self.osk_open = True
-            elif sel == 3:
-                self.run_in_thread(self.apply_config_action, 2)
-            elif sel == 4:
-                if self.mc is None:
-                    self.log("Connect to XIAO first.")
-                else:
-                    p = RADIO_PRESETS[self.preset_idx]
-                    asyncio.run_coroutine_threadsafe(
-                        self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
-                    )
-                    self.log(f"Saved to XIAO: {p[0]} ({p[1]} MHz)")
-            elif sel == 5:
-                self.status_popup = True
-                if self.mc is not None:
-                    def _read_info():
-                        async def _do():
-                            try:
-                                await asyncio.wait_for(self.mc.commands.send_appstart(), timeout=3.0)
-                            except Exception:
-                                pass
-                        asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=6)
-                    self.run_in_thread(_read_info)
-            elif sel == 6:
-                if self.mc is None:
-                    self.log("Connect to XIAO first.")
-                else:
-                    def _reboot():
-                        async def _do_reb():
-                            try:
-                                await self.mc.commands.reboot()
-                            except Exception:
-                                pass
-                            try:
-                                await self.mc.disconnect()
-                            except Exception:
-                                pass
-                        asyncio.run_coroutine_threadsafe(_do_reb(), self._loop).result(timeout=5)
-                        self.mc = None
-                        self.log("Rebooting XIAO...")
-                    self.run_in_thread(_reboot)
-            elif sel == 7:
-                self.protocol = "Meshtastic" if self.protocol == "MeshCore" else "MeshCore"
-                self.selected_idx = 0
-                save_settings(self.protocol, self.preset_idx)
-                self.serial_ports = detect_serial_ports()
-                self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
             else:
-                self.run_in_thread(self.install_dependencies_wifi)
+                sel = self.selected_idx % 6
+                if sel == 0:
+                    self.osk_mode = "name"
+                    self.draft_text = "BrickMesh"
+                    self.osk_open = True
+                elif sel == 1:
+                    self.preset_popup = True
+                elif sel == 2:
+                    self.osk_mode = "radio"
+                    p = RADIO_PRESETS[self.preset_idx]
+                    self.draft_text = f"{p[1]},{p[2]},{p[3]},{p[4]}"
+                    self.osk_open = True
+                elif sel == 3:
+                    if self.mc is None:
+                        self.log("Connect to XIAO first.")
+                    else:
+                        p = RADIO_PRESETS[self.preset_idx]
+                        asyncio.run_coroutine_threadsafe(
+                            self.mc.commands.set_radio(p[1], p[2], p[3], p[4]), self._loop
+                        )
+                        self.log(f"Saved to XIAO: {p[0]} ({p[1]} MHz)")
+                elif sel == 4:
+                    self.protocol = "Meshtastic"
+                    self.selected_idx = 0
+                    save_settings(self.protocol, self.preset_idx)
+                    self.serial_ports = detect_serial_ports()
+                    self.log(f"Protocol: {self.protocol} | Ports: {', '.join(self.serial_ports) or 'none'}")
+                else:
+                    self.run_in_thread(self.install_dependencies_wifi)
+        elif self.tab_idx == 5:  # Flash & Range
+            total = 2 + len(self.catalog)
+            sel = self.selected_idx % total
+            if sel == 0:
+                self.run_in_thread(self.run_range_ping)
+            elif sel == 1:
+                self.run_in_thread(self.refresh_github_catalog)
+            elif self.catalog:
+                item = self.catalog[sel - 2]
+                self.run_in_thread(self.download_and_flash, item)
 
     def handle_nav(self, dx, dy):
         """Handle D-pad / arrow navigation."""
@@ -1309,7 +1285,7 @@ class BrickMeshApp:
                 self.focus = "content"
                 self.selected_idx = 0
         else:
-            if self.tab_idx == 2:
+            if self.tab_idx == 3:  # Offline Map pan
                 step = 180.0 / (2 ** self.map_zoom)
                 if dx != 0 or dy != 0:
                     self.map_lon += dx * step
@@ -1358,12 +1334,22 @@ class BrickMeshApp:
                         self.draft_text = self.draft_text[:-1]
                     elif self.focus == "content":
                         self.focus = "sidebar"
-                elif event.button == 6 and self.tab_idx == 1:  # X -> Refresh Nodes
+                elif event.button == 6 and self.tab_idx == 2:  # X -> Refresh Nodes
                     self.run_in_thread(self.refresh_nodes)
-                elif event.button == 6 and self.tab_idx == 2:  # X -> Zoom In
+                elif event.button == 7 and self.tab_idx == 2:  # Y -> Show node on Map
+                    if 1 <= (self.selected_idx % (len(self.nodes_list) + 2)) <= len(self.nodes_list):
+                        entry = self.nodes_list[(self.selected_idx % (len(self.nodes_list) + 2)) - 1]
+                        nm, _ = self.node_targets.get(entry, (entry, entry))
+                        if nm in self.node_coords:
+                            self.map_lat, self.map_lon = self.node_coords[nm]
+                            self.tab_idx = 3
+                            self.run_in_thread(self.download_map_tile, False)
+                        else:
+                            self.log(f"No GPS coords for {nm}")
+                elif event.button == 6 and self.tab_idx == 3:  # X -> Zoom In
                     self.map_zoom = min(19, self.map_zoom + 1)
                     self.run_in_thread(self.download_map_tile, False)
-                elif event.button == 7 and self.tab_idx == 2:  # Y -> Zoom Out
+                elif event.button == 7 and self.tab_idx == 3:  # Y -> Zoom Out
                     self.map_zoom = max(6, self.map_zoom - 1)
                     self.run_in_thread(self.download_map_tile, False)
                 elif event.button == 12:  # Menu button toggles tab menu
@@ -1445,8 +1431,7 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (14, 68, sidebar_w, h - 144), border_radius=10)
         pygame.draw.rect(self.screen, sb_border, (14, 68, sidebar_w, h - 144), 2 if self.focus == "sidebar" else 1, border_radius=10)
         sy = 82
-        short_tabs = ["Chat", "Nodes", "Map", "Flash", "Range", "Settings", "Console"]
-        for idx, tname in enumerate(short_tabs):
+        for idx, tname in enumerate(SHORT_TABS):
             active = idx == self.tab_idx
             if active:
                 pygame.draw.rect(self.screen, proto_col, (22, sy - 4, sidebar_w - 16, 34), border_radius=6)
@@ -1463,15 +1448,40 @@ class BrickMeshApp:
 
         y = 84
         cx = content_x + 16
-        if self.tab_idx == 0:
+        if self.tab_idx == 0:  # Device & Link
+            self.screen.blit(self.font_md.render("Device & Connection", True, proto_col), (cx, y))
+            y += 32
+            dev_items = [
+                "Connect USB (Auto)",
+                "Scan BLE Devices",
+                "Disconnect",
+                "XIAO Device Status",
+                "Broadcast Advert Now",
+                "Reboot XIAO",
+            ] + [f"BLE: {n} ({a})" for n, a in self.ble_devices]
+            sel = self.selected_idx % len(dev_items)
+            for idx, item in enumerate(dev_items):
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 25), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(item, True, color), (cx, y))
+                y += 27
+            y += 10
+            ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
+            self.screen.blit(self.font_sm.render(f"USB Ports: {ports_txt}", True, MUTED_COLOR), (cx, y))
+            y += 24
+            st = self.xiao_status
+            self.screen.blit(self.font_sm.render(f"XIAO: {st['name']} | {st['freq']} | TX {st['tx']}", True, MUTED_COLOR), (cx, y))
+        elif self.tab_idx == 1:  # Mesh Chat
             target_lbl = f"To: {self.chat_target[0]} (DM)" if self.chat_target else "To: Channel 0 (Public)"
-            self.screen.blit(self.font_sm.render(target_lbl, True, proto_col), (cx, y))
-            y += 26
-            actions = (
-                ["Connect (USB / BLE Scan)", "Open Keyboard..."]
-                + [f"Send: {m}" for m in QUICK_MESSAGES]
-                + [f"BLE: {n} ({a})" for n, a in self.ble_devices]
-            )
+            self.screen.blit(self.font_md.render(target_lbl, True, proto_col), (cx, y))
+            y += 30
+            actions = ["Write Message (Keyboard)...", "Switch Target (Nodes)..."] + [
+                f"Quick: {m}" for m in QUICK_MESSAGES
+            ]
             sel = self.selected_idx % len(actions)
             for idx, act in enumerate(actions):
                 is_sel = idx == sel and self.focus == "content"
@@ -1482,12 +1492,12 @@ class BrickMeshApp:
                     color = proto_col if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(act, True, color), (cx, y))
                 y += 26
-            y += 10
-            for msg in self.messages[-5:]:
-                self.screen.blit(self.font_sm.render(msg, True, MUTED_COLOR), (cx, y))
-                y += 24
-        elif self.tab_idx == 1:
-            self.screen.blit(self.font_md.render("Nodes & Channels ([A] Select  [X] Refresh)", True, proto_col), (cx, y))
+            y += 8
+            for msg in self.messages[-7:]:
+                self.screen.blit(self.font_sm.render(msg[:62], True, MUTED_COLOR), (cx, y))
+                y += 22
+        elif self.tab_idx == 2:  # Nodes & Contacts
+            self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Map)", True, proto_col), (cx, y))
             y += 34
             # Mini Node Radar Map on the right side
             rx, ry, rr = w - 110, 175, 70
@@ -1525,10 +1535,10 @@ class BrickMeshApp:
                 empty_msg = (
                     "Connected: 0 nodes in range."
                     if (self.mc is not None or self.mt is not None)
-                    else "Not connected. Press Connect in Chat."
+                    else "Not connected. Connect in Device tab."
                 )
                 self.screen.blit(self.font_sm.render(empty_msg, True, MUTED_COLOR), (cx, y + 6))
-        elif self.tab_idx == 2:
+        elif self.tab_idx == 3:  # Offline Map
             self.screen.blit(
                 self.font_sm.render(
                     f"Map z={self.map_zoom} ([A] Load  [X/Y] Zoom  [D-Pad] Pan  [B] Back)", True, proto_col
@@ -1564,55 +1574,25 @@ class BrickMeshApp:
             else:
                 self.screen.blit(self.font_sm.render("Press [A] to download/load 3x3 OSM map", True, MUTED_COLOR), (mx + 16, my + mh // 2))
             pygame.draw.rect(self.screen, CARD_BORDER, (mx, my, mw, mh), 1, border_radius=6)
-        elif self.tab_idx == 3:
-            entries = ["[Wi-Fi] Refresh .bin list from GitHub"] + [
-                f"{item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
-                for item in self.catalog
-            ]
-            sel = self.selected_idx % len(entries)
-            for idx, label in enumerate(entries):
-                is_sel = idx == sel and self.focus == "content"
-                if is_sel:
-                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 26), border_radius=6)
-                    color = BG_COLOR
-                else:
-                    color = proto_col if idx == sel else TEXT_COLOR
-                self.screen.blit(self.font_sm.render(label, True, color), (cx, y))
-                y += 30
-            if sel > 0 and self.catalog:
-                desc = get_role_description(self.catalog[sel - 1]["name"])
-                self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 12))
-        elif self.tab_idx == 4:
-            self.screen.blit(
-                self.font_md.render("Press [A/Enter] to Ping & measure RSSI/SNR", True, ACCENT_COLOR),
-                (cx, y),
-            )
-            y += 40
-            for line in self.rssi_history:
-                self.screen.blit(self.font_sm.render(line, True, TEXT_COLOR), (cx, y))
-                y += 28
-        elif self.tab_idx == 5:
+        elif self.tab_idx == 4:  # Radio & Settings
+            self.screen.blit(self.font_md.render("Radio & App Settings", True, proto_col), (cx, y))
+            y += 32
             if self.protocol == "Meshtastic":
                 cfg_items = [
                     "Set Region: EU_868",
                     "Set Modem: LONG_FAST",
-                    "Refresh Meshtastic Nodes",
-                    "Reboot XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
-                    "[Wi-Fi] Install Dependencies to lib/",
+                    "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             else:
                 p = RADIO_PRESETS[self.preset_idx]
                 cfg_items = [
-                    "Set Node Name...",
+                    "Node Name...",
                     f"Radio Preset: {p[0]} ({p[1]} MHz)",
-                    "Set Radio Manual (MHz,BW,SF,CR)...",
-                    "Broadcast Advert Now",
-                    "Save Settings to XIAO",
-                    "Read XIAO Info",
-                    "Reboot XIAO",
+                    "Radio Manual (MHz,BW,SF,CR)...",
+                    "Save Preset to XIAO",
                     f"Protocol: {self.protocol} (Press [A] to switch)",
-                    "[Wi-Fi] Install Dependencies to lib/",
+                    "[Wi-Fi] Install Dependencies (lib/)",
                 ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
@@ -1624,33 +1604,43 @@ class BrickMeshApp:
                     color = proto_col if idx == sel else TEXT_COLOR
                 self.screen.blit(self.font_sm.render(label, True, color), (cx, y))
                 y += 28
-            y += 8
-            ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
-            self.screen.blit(self.font_sm.render(f"USB: {ports_txt}", True, TEXT_COLOR), (cx, y))
-            y += 24
-            for log_line in self.logs[-5:]:
-                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
+            y += 12
+            for log_line in self.logs[-6:]:
+                self.screen.blit(self.font_sm.render(log_line[:64], True, MUTED_COLOR), (cx, y))
                 y += 22
-        elif self.tab_idx == 6:
+        elif self.tab_idx == 5:  # Flash & Range
+            self.screen.blit(self.font_md.render("Flash XIAO & Range Test", True, proto_col), (cx, y))
+            y += 32
+            entries = [
+                "Range Test: Ping & Measure RSSI/SNR",
+                "[Wi-Fi] Refresh GitHub Firmware List",
+            ] + [
+                f"Flash: {item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
+                for item in self.catalog
+            ]
+            sel = self.selected_idx % len(entries)
+            for idx, label in enumerate(entries):
+                is_sel = idx == sel and self.focus == "content"
+                if is_sel:
+                    pygame.draw.rect(self.screen, proto_col, (cx - 6, y - 3, content_w - 20, 25), border_radius=6)
+                    color = BG_COLOR
+                else:
+                    color = proto_col if idx == sel else TEXT_COLOR
+                self.screen.blit(self.font_sm.render(label[:56], True, color), (cx, y))
+                y += 27
+            if sel >= 2 and self.catalog:
+                desc = get_role_description(self.catalog[sel - 2]["name"])
+                self.screen.blit(self.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 6))
+                y += 26
+            for line in self.rssi_history[-4:]:
+                self.screen.blit(self.font_sm.render(line, True, MUTED_COLOR), (cx, y))
+                y += 22
+        elif self.tab_idx == 6:  # Console Logs
             self.screen.blit(self.font_md.render("Live Console (XIAO & App Logs)", True, proto_col), (cx, y))
             y += 32
-            for log_line in self.logs[-14:]:
+            for log_line in self.logs[-16:]:
                 self.screen.blit(self.font_sm.render(log_line[:68], True, TEXT_COLOR), (cx, y))
                 y += 22
-        elif self.tab_idx == 4:
-            ports_txt = ", ".join(self.serial_ports) if self.serial_ports else "None detected"
-            sel = self.selected_idx % 2
-            c0 = ACCENT_COLOR if sel == 0 else TEXT_COLOR
-            c1 = ACCENT_COLOR if sel == 1 else TEXT_COLOR
-            self.screen.blit(self.font_md.render(f"{'> ' if sel == 0 else '  '}Protocol: {self.protocol} (Press [A] to switch)", True, c0), (cx, y))
-            y += 32
-            self.screen.blit(self.font_md.render(f"{'> ' if sel == 1 else '  '}[Wi-Fi] Install Dependencies to lib/", True, c1), (cx, y))
-            y += 32
-            self.screen.blit(self.font_md.render(f"USB Serial: {ports_txt}", True, TEXT_COLOR), (cx, y))
-            y += 36
-            for log_line in self.logs[-10:]:
-                self.screen.blit(self.font_sm.render(log_line, True, MUTED_COLOR), (cx, y))
-                y += 26
 
         if self.osk_open:
             self.draw_osk(w, h)
@@ -1713,8 +1703,16 @@ class BrickMeshApp:
         pygame.draw.rect(self.screen, PANEL_COLOR, (0, h - 68, w, 68))
         adv_s = f"{int(time.monotonic() - self.last_advert_ts)}s" if self.last_advert_ts else "--"
         rx_s = f"{int(time.monotonic() - self.last_rx_ts)}s" if self.last_rx_ts else "--"
+        if self.focus == "sidebar":
+            ctx_hint = "[D-Pad] Tab  [A/Right] Open  [Menu] QuickJump  [Sel+Start] Exit"
+        elif self.tab_idx == 2:
+            ctx_hint = "[A] Chat DM  [X] Refresh  [Y] Show on Map  [B] Back"
+        elif self.tab_idx == 3:
+            ctx_hint = "[A] Pre-cache  [X/Y] Zoom  [D-Pad] Pan  [B] Back"
+        else:
+            ctx_hint = "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
         hints_surf = self.font_sm.render(
-            f"[Menu] Tabs  [A] OK  [Sel+Start] Exit  |  Adv:{adv_s} RX:{rx_s}", True, MUTED_COLOR
+            f"{ctx_hint}  |  Adv:{adv_s} RX:{rx_s}", True, MUTED_COLOR
         )
         self.screen.blit(hints_surf, (20, h - 62))
         status_surf = self.font_sm.render(
