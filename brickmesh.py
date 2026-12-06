@@ -41,8 +41,8 @@ MUTED_COLOR = (142, 154, 178)
 WARN_COLOR = (245, 180, 75)
 ERR_COLOR = (235, 87, 87)
 
-TABS = ["Device & Link", "Mesh Chat", "Nodes & Contacts", "Offline Map", "Radio & Settings", "Flash & Range", "Console Logs"]
-SHORT_TABS = ["Device", "Chat", "Nodes", "Map", "Settings", "Tools", "Console"]
+TABS = ["Device & Link", "Mesh Chat", "Nodes & Contacts", "Offline Map", "Radio & Settings", "Flash & Range", "Console Logs", "About"]
+SHORT_TABS = ["Device", "Chat", "Nodes", "Map", "Settings", "Tools", "Console", "About"]
 RADIO_PRESETS = [
     ("EU/UK Narrow", 869.618, 62.5, 8, 8),
     ("EU/UK Wide", 869.525, 250.0, 11, 5),
@@ -121,7 +121,7 @@ def save_ble_config(address, pin="123456"):
 
 
 CHAT_HISTORY_PATH = os.path.join(APP_DIR, "chat_history.json")
-SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzędzia", "Konsola"]
+SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzędzia", "Konsola", "O aplikacji"]
 
 
 def haversine_km(lat1, lon1, lat2, lon2):
@@ -2272,6 +2272,30 @@ class BrickMeshApp:
             for log_line in self.logs[-16:]:
                 self.screen.blit(self.font_sm.render(log_line[:68], True, TEXT_COLOR), (cx, y))
                 y += 22
+        elif self.tab_idx == 7:  # About
+            self.screen.blit(self.font_md.render("BrickMesh by kawak.pl", True, proto_col), (cx, y))
+            y += 32
+            about_lines = [
+                ("MeshCore & Meshtastic communicator + flasher for Trimui Brick (Knulli).", TEXT_COLOR),
+                ("Hardware: Seeed XIAO ESP32-S3 + Wio-SX1262 (userspace pyusb CDC-ACM).", MUTED_COLOR),
+                ("", TEXT_COLOR),
+                ("Controls:", proto_col),
+                ("  [Menu] Open Tabs   [A] Confirm / Open   [B] Back / Cancel", TEXT_COLOR),
+                ("  [Sel+Start] Exit   [Y] Contact Menu / Zoom Out   [X] Cycle Win / Zoom In", TEXT_COLOR),
+                ("  [Select] Traceroute on highlighted node   [Start on Map] Set My Pos", TEXT_COLOR),
+                ("", TEXT_COLOR),
+                ("mIRC Chat & Contacts:", proto_col),
+                ("  #Room (Room Server) | -Repeater | User | @You | Status window", TEXT_COLOR),
+                ("  Commands: /advert  /ping  /trace  /login <pw>  /clear", TEXT_COLOR),
+                ("", TEXT_COLOR),
+                ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
+                ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
+                ("GitHub: github.com/kawaczek/BrickMesh", proto_col),
+            ]
+            for ln, col in about_lines:
+                if ln:
+                    self.screen.blit(self.font_sm.render(ln[:74], True, col), (cx, y))
+                y += 23
 
         if self.osk_open:
             self.draw_osk(w, h)
