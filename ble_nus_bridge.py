@@ -290,6 +290,9 @@ class BleNusBridge:
                 adapter_props = dbus.Interface(bus.get_object(BLUEZ_SERVICE, adapter_path), DBUS_PROP_IFACE)
                 adapter_props.Set(ADAPTER_IFACE, "Powered", dbus.Boolean(True))
                 adapter_props.Set(ADAPTER_IFACE, "Pairable", dbus.Boolean(True))
+                adapter_props.Set(ADAPTER_IFACE, "Alias", dbus.String(self.local_name))
+                adapter_props.Set(ADAPTER_IFACE, "DiscoverableTimeout", dbus.UInt32(0))
+                adapter_props.Set(ADAPTER_IFACE, "Discoverable", dbus.Boolean(True))
 
                 app = GattApplication(bus)
                 svc = GattService(bus, 0, NUS_SERVICE_UUID, True)
