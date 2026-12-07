@@ -231,6 +231,8 @@ class BrickMeshApp:
         self.busy = False
         self.mc = None
         self.mt = None
+        self.ble_bridge = None
+        self.ble_bridge_on = False
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         if self.serial_ports:
@@ -884,7 +886,7 @@ class BrickMeshApp:
     def update_from_github(self):
         """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
         base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "ble_nus_bridge.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
         try:
             staged = {}
@@ -912,6 +914,36 @@ class BrickMeshApp:
         except Exception as exc:
             self.flash_popup.update({"status": f"Update failed: {str(exc)[:38]}", "done": True})
             self.log(f"GitHub update error: {exc}")
+
+    def toggle_ble_bridge(self):
+        """Toggle BlueZ BLE NUS peripheral bridge (Android MeshCore <-> XIAO USB)."""
+        if self.ble_bridge_on:
+            if self.ble_bridge is not None:
+                self.ble_bridge.stop()
+                self.ble_bridge = None
+            self.ble_bridge_on = False
+            self.log("BLE Bridge stopped. Reconnecting USB...")
+            time.sleep(0.3)
+            self.connect_usb_meshcore()
+            return
+        if self.mc is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=3)
+            except Exception:
+                pass
+            self.mc = None
+        self.mt = None
+        time.sleep(0.4)
+        from ble_nus_bridge import BleNusBridge
+        b = BleNusBridge(log_cb=self.log, local_name="MeshCore-Brick")
+        if b.start(open_usb=True):
+            self.ble_bridge = b
+            self.ble_bridge_on = True
+            self.status_line = "BLE Bridge ON: MeshCore-Brick"
+            self.log("BLE Bridge ON! Pair Android MeshCore -> MeshCore-Brick")
+        else:
+            self.ble_bridge_on = False
+            self.log("BLE Bridge failed to start.")
 
     def _rebuild_fonts(self):
         """Rebuild Pygame fonts according to self.font_delta (-4..+6)."""
@@ -1517,7 +1549,7 @@ class BrickMeshApp:
             return
 
         if self.tab_idx == 0:  # Device & Link
-            total = 6 + len(self.ble_devices)
+            total = 7 + len(self.ble_devices)
             sel = self.selected_idx % total
             if sel == 0:
                 self.run_in_thread(self.connect_usb_meshcore)
@@ -1535,6 +1567,8 @@ class BrickMeshApp:
                     self.log("Disconnected.")
                 self.run_in_thread(_disc)
             elif sel == 3:
+                self.run_in_thread(self.toggle_ble_bridge)
+            elif sel == 4:
                 self.status_popup = True
                 if self.mc is not None:
                     def _read_info():
@@ -1545,9 +1579,9 @@ class BrickMeshApp:
                                 pass
                         asyncio.run_coroutine_threadsafe(_do(), self._loop).result(timeout=6)
                     self.run_in_thread(_read_info)
-            elif sel == 4:
-                self.run_in_thread(self.apply_config_action, 2)
             elif sel == 5:
+                self.run_in_thread(self.apply_config_action, 2)
+            elif sel == 6:
                 if self.protocol == "Meshtastic":
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -1571,7 +1605,7 @@ class BrickMeshApp:
                         self.log("Rebooting XIAO...")
                     self.run_in_thread(_reboot)
             else:
-                name, addr = self.ble_devices[sel - 6]
+                name, addr = self.ble_devices[sel - 7]
                 self.run_in_thread(self.connect_ble_device, name, addr)
         elif self.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
             if self.focus == "nicklist":
@@ -1968,6 +2002,8 @@ class BrickMeshApp:
 
         if self.busy:
             badge_txt, badge_col = "BUSY...", WARN_COLOR
+        elif self.ble_bridge_on:
+            badge_txt, badge_col = "BLE BRIDGE", (168, 118, 255)
         elif self.mc is not None or self.mt is not None:
             badge_txt, badge_col = "CONNECTED", proto_col
         else:
@@ -2008,6 +2044,7 @@ class BrickMeshApp:
                 "Connect USB (Auto)",
                 "Scan BLE Devices",
                 "Disconnect",
+                f"BLE Bridge (Android): {'ON' if self.ble_bridge_on else 'OFF'}",
                 "XIAO Device Status",
                 "Broadcast Advert Now",
                 "Reboot XIAO",
@@ -2481,6 +2518,8 @@ class BrickMeshApp:
                     asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop)
             self.draw()
             clock.tick(30)
+        if self.ble_bridge is not None:
+            self.ble_bridge.stop()
         if self.mc is not None:
             try:
                 asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=2)
