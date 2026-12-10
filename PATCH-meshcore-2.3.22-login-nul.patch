@@ -1,0 +1,11 @@
+--- a/meshcore/commands/messaging.py
++++ b/meshcore/commands/messaging.py
+@@ -26,7 +26,7 @@ class MessagingCommands(CommandHandlerBase):
+     async def _send_login_raw(self, dst: DestinationType, pwd: str) -> Event:
+         dst_bytes = _validate_destination(dst, prefix_length=32)
+         logger.debug(f"Sending login request to: {dst_bytes.hex()}")
+-        data = b"\x1a" + dst_bytes + pwd.encode("utf-8")
++        data = b"\x1a" + dst_bytes + pwd.encode("utf-8") + b"\x00"
+         return await self.send(data, [EventType.MSG_SENT, EventType.ERROR])
+ 
+     async def send_login(self, dst: DestinationType, pwd: str) -> Event:
