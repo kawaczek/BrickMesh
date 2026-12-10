@@ -243,6 +243,25 @@ class DeliveryTracker:
     def __init__(self, max_pending=MAX_PENDING_ACKS):
         self.max_pending = max_pending
         self.pending = {}
+        # Slot in-flight dla ścieżki send_msg_with_retry: biblioteka
+        # czeka na ACK wewnętrznie i nie zdradza kodu expected_ack,
+        # więc sam wątek wysyłki rezerwuje/zwalnia slot. Licznik
+        # pending_count() obejmuje i kody ACK, i sloty.
+        self._reserved = 0
+
+    def reserve(self):
+        """Zarezerwuj slot in-flight (DM wysyłany właśnie teraz).
+
+        False, gdy nie ma wolnego miejsca (max_pending)."""
+        if len(self.pending) + self._reserved >= self.max_pending:
+            return False
+        self._reserved += 1
+        return True
+
+    def release(self):
+        """Zwolnij slot in-flight (po wyniku wysyłki)."""
+        if self._reserved > 0:
+            self._reserved -= 1
 
     def register(self, ack_code):
         """Zarejestruj oczekujący ACK; False, gdy jest już backpressure."""
@@ -258,10 +277,10 @@ class DeliveryTracker:
 
     def backpressure(self):
         """True, gdy nie wolno wysyłać kolejnego DM-a."""
-        return len(self.pending) >= ACK_BACKPRESSURE_AT
+        return self.pending_count() >= ACK_BACKPRESSURE_AT
 
     def pending_count(self):
-        return len(self.pending)
+        return len(self.pending) + self._reserved
 
     def prune(self, older_than_s=60.0):
         """Usuń wpisy starsze niż older_than_s (po timeoutcie)."""
@@ -302,14 +321,19 @@ class MessageDedup:
         return False
 
 
-async def send_dm_with_ack(mc, dst, msg, timeout_s=None, out_path_len=-1):
+async def send_dm_with_ack(mc, dst, msg, timeout_s=None, out_path_len=-1, tracker=None):
     """Wyślij DM z potwierdzeniem ACK. Zwraca (dostarczono, wynik).
 
     Używa send_msg_with_retry, gdy biblioteka go ma (meshcore 2.3.22:
     max_attempts=3, flood po 2 próbach, reset ścieżki na końcu),
     w przeciwnym razie send_msg + czekanie na ACK po suggested_timeout.
     Zwraca (False, None), gdy nie przyszedł ACK — NIE udaje wysłania.
-    mc to duck-typed MeshCore (w testach fake)."""
+    mc to duck-typed MeshCore (w testach fake). tracker (opcjonalny
+    DeliveryTracker): w ścieżce fallback kod expected_ack jest
+    rejestrowany przed czekaniem i wyrejestrowywany po ACK/timeout;
+    w ścieżce retry ACK czeka biblioteka wewnętrznie, a globalny
+    handler _on_ack w aplikacji wyrejestrowuje kody przez
+    handle_ack_event()."""
     commands = getattr(mc, "commands", mc)
     retry = getattr(commands, "send_msg_with_retry", None)
     if retry is not None:
@@ -330,6 +354,11 @@ async def send_dm_with_ack(mc, dst, msg, timeout_s=None, out_path_len=-1):
     ack_code = expected_ack_hex(result)
     if not ack_code:
         return True, result
+    if tracker is not None:
+        try:
+            tracker.register(ack_code)
+        except Exception:
+            pass
     wait_s = timeout_s
     if wait_s is None:
         wait_s = ack_timeout_seconds(suggested_timeout_ms(result), out_path_len)
@@ -341,12 +370,23 @@ async def send_dm_with_ack(mc, dst, msg, timeout_s=None, out_path_len=-1):
 
         ev = await wait_for(_EventType.ACK, timeout=wait_s)
         if ev is None:
+            if tracker is not None:
+                try:
+                    tracker.acked(ack_code)
+                except Exception:
+                    pass
             return False, result
         code = ""
         attrs = getattr(ev, "attributes", None) or {}
         if isinstance(attrs, dict):
             code = str(attrs.get("code", ""))
-        return (code == ack_code, result)
+        delivered = code == ack_code
+        if tracker is not None and delivered:
+            try:
+                tracker.acked(ack_code)
+            except Exception:
+                pass
+        return (delivered, result)
     except Exception:
         # Bez biblioteki meshcore w testach (fake) — brak ACK = nie wiadomo.
         return True, result

@@ -47,6 +47,21 @@ from brickmesh_rooms import (
     room_post_precheck,
 )
 
+# Poprawki MeshCore, cz. 2 (wersja „na gotowca"):
+# brickmesh_meshcore_settings.py — region/flood scope, hash ścieżki,
+# oczekujący kontakty, ACK -> DeliveryTracker, logowanie z LOGIN_FAILED.
+from brickmesh_meshcore_settings import (
+    flood_scope_explanation,
+    handle_ack_event,
+    login_with_failed_detection,
+    next_path_hash_mode,
+    normalize_flood_scope,
+    path_hash_label,
+    path_hash_warning,
+    pending_contact_label,
+    pending_contacts_list,
+)
+
 try:
     import pygame
 except ImportError:
@@ -166,7 +181,7 @@ def load_settings():
         return json.load(f)
 
 
-def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None):
+def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None, flood_scope=None, path_hash_mode=None):
     """Persist app settings to settings.json (preserving manual location & font size if omitted)."""
     cur = load_settings()
     data = {
@@ -176,6 +191,10 @@ def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None,
         "self_lat": cur.get("self_lat") if self_lat is None else self_lat,
         "self_lon": cur.get("self_lon") if self_lon is None else self_lon,
         "font_delta": cur.get("font_delta", 0) if font_delta is None else font_delta,
+        # Region MeshCore ("#nazwa" albo "") i tryb hash ścieżki (0/1/2)
+        # — zachowywane, gdy wołający ich nie poda.
+        "flood_scope": cur.get("flood_scope", "") if flood_scope is None else flood_scope,
+        "path_hash_mode": cur.get("path_hash_mode", 0) if path_hash_mode is None else int(path_hash_mode),
     }
     with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
@@ -242,7 +261,20 @@ class BrickMeshApp:
         )
         self.manual_add_contacts = None
         self.device_info = {}
-        self.flood_scope = ""
+        # Region MeshCore i tryb hash ścieżki — z settings.json
+        # (puste = brak regionu; 0 = 1 bajt/hop, domyślny).
+        self.flood_scope = str(_st.get("flood_scope", "") or "")
+        try:
+            self.path_hash_mode = int(_st.get("path_hash_mode", 0) or 0)
+        except Exception:
+            self.path_hash_mode = 0
+        if self.path_hash_mode not in (0, 1, 2):
+            self.path_hash_mode = 0
+        # Oczekujący kontakty (manual_add_contacts): klucz publiczny
+        # -> kontakt z biblioteki; widok listy w zakładce Nodes.
+        self.pending_contacts = {}
+        self.pending_view = False
+        self.pending_idx = 0
         self._dm_warned = set()
         self.unread_dm = {}
         self.chat_target = None
@@ -501,6 +533,16 @@ class BrickMeshApp:
                 self.messages.append(line)
                 self._save_chat_history()
 
+            def _on_ack(event):
+                # Prawdziwy event ACK -> DeliveryTracker (pkt 15):
+                # wyrejestrowuje kod ACK zarejestrowany przy wysyłce
+                # (ścieżka fallback w send_dm_with_ack). W ścieżce
+                # send_msg_with_retry ACK czeka biblioteka wewnętrznie.
+                try:
+                    handle_ack_event(self.delivery_tracker, event)
+                except Exception:
+                    pass
+
             def _on_adv(event):
                 self.last_rx_ts = time.monotonic()
                 self.last_advert_ts = time.monotonic()
@@ -545,6 +587,7 @@ class BrickMeshApp:
                 mc.subscribe(EventType.ADVERTISEMENT, _on_adv)
                 mc.subscribe(EventType.NEW_CONTACT, _on_adv)
                 mc.subscribe(EventType.NEXT_CONTACT, _on_next_contact)
+                mc.subscribe(EventType.ACK, _on_ack)
             except Exception:
                 pass
             if hasattr(mc, "start_auto_message_fetching"):
@@ -576,6 +619,30 @@ class BrickMeshApp:
                 if isinstance(_dp, dict) and _dp:
                     self.device_info = _dp
                     self.log(f"Device: max_contacts={_dp.get('max_contacts', '?')} max_channels={_dp.get('max_channels', '?')}")
+            except Exception:
+                pass
+            # Zapisane ustawienia MeshCore po połączeniu: region
+            # (flood scope, też jako domyślny w radiu) i tryb hash
+            # ścieżki. Bez regionu repeatery mogą odrzucać floody.
+            try:
+                if self.flood_scope:
+                    await mc.commands.set_flood_scope(self.flood_scope)
+                    await mc.commands.set_default_flood_scope(self.flood_scope)
+                    self.log(f"Flood scope ustawiony: {self.flood_scope}")
+            except Exception as exc:
+                self.log(f"Flood scope failed: {exc}")
+            try:
+                if self.path_hash_mode in (1, 2):
+                    await mc.commands.set_path_hash_mode(self.path_hash_mode)
+                    self.log(f"Path hash mode: {path_hash_label(self.path_hash_mode)}")
+            except Exception as exc:
+                self.log(f"Path hash mode failed: {exc}")
+            try:
+                _pend = getattr(mc, "pending_contacts", None)
+                if isinstance(_pend, dict):
+                    self.pending_contacts = dict(_pend)
+                    if _pend:
+                        self.log(f"Oczekujący kontakty: {len(_pend)} (zakładka Nodes -> Pending Contacts)")
             except Exception:
                 pass
             # Ponowne logowanie do pokoi z zapisanymi hasłami (pkt 8):
@@ -758,15 +825,28 @@ class BrickMeshApp:
 
         MSG_SENT != dostarczono: dopiero ACK z send_msg_with_retry
         znaczy, że wiadomość doszła. Brak ACK = komunikat w czacie,
-        nie udawane '<You>' (pkt 1, 2, 5)."""
+        nie udawane '<You>' (pkt 1, 2, 5). Slot w DeliveryTracker
+        jest rezerwowany na czas wysyłki (max 8 pending ACK-ów);
+        prawdziwe eventy ACK wyrejestrowuje globalny _on_ack."""
+        if not self.delivery_tracker.reserve():
+            self._append_chat_line(
+                target_name,
+                f"* [{ts_s}] Za dużo oczekujących wiadomości (max 8 ACK-ów) — poczekaj chwilę.",
+            )
+            return
         try:
             delivered, _res = asyncio.run_coroutine_threadsafe(
-                send_dm_with_ack(self.mc, target_id, text, out_path_len=out_len),
+                send_dm_with_ack(
+                    self.mc, target_id, text, out_path_len=out_len,
+                    tracker=self.delivery_tracker,
+                ),
                 self._loop,
             ).result(timeout=90)
         except Exception as exc:
             delivered = False
             self.log(f"DM error ({target_name}): {exc}")
+        finally:
+            self.delivery_tracker.release()
         if delivered:
             self._append_chat_line(target_name, f"[{ts_s}] <You> {text}")
             self.log(f"DM delivered -> {target_name}: {text}")
@@ -1084,7 +1164,7 @@ class BrickMeshApp:
     def update_from_github(self):
         """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
         base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "ble_nus_bridge.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "ble_nus_bridge.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
         try:
             staged = {}
@@ -1216,6 +1296,15 @@ class BrickMeshApp:
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
+        # Oczekujący kontakty z biblioteki (manual_add_contacts):
+        # dict klucz publiczny -> kontakt, odświeżany przy każdym
+        # odświeżeniu węzłów, żeby lista w Nodes była aktualna.
+        try:
+            _pend = getattr(self.mc, "pending_contacts", None)
+            if isinstance(_pend, dict):
+                self.pending_contacts = dict(_pend)
+        except Exception:
+            pass
 
     def _load_meshtastic_nodes(self):
         """Populate nodes_list and node_targets from Meshtastic nodeDB."""
@@ -1546,11 +1635,14 @@ class BrickMeshApp:
     def login_room(self, target_name, target_id, pwd):
         """Logowanie do pokoju MeshCore (pkt 6, 7, 8, 10).
 
-        W meshcore 2.3.22 send_login_sync() czeka TYLKO na LOGIN_SUCCESS
-        i zwraca None przy timeoutcie — None NIE znaczy na pewno
-        „złe hasło" (login wielohopowy może się udać mimo timeoutu).
-        Wynik pokazujemy W CZACIE, nie tylko w logach, a hasło
-        zapisujemy per pokój dopiero po udanym logowaniu."""
+        Rozróżnia sukces / złe hasło / timeout: login_with_failed_
+        detection() subskrybuje LOGIN_SUCCESS i LOGIN_FAILED ZANIM
+        wyśle login (send_login_sync w 2.3.22 czeka tylko na sukces,
+        więc złe hasło wyglądałoby jak timeout). Gdy ta ścieżka
+        jest niedostępna, wraca do send_login_sync (None = timeout,
+        bez rozróżnienia). Wynik pokazujemy W CZACIE, nie tylko
+        w logach, a hasło zapisujemy per pokój dopiero po udanym
+        logowaniu."""
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
@@ -1565,9 +1657,22 @@ class BrickMeshApp:
         self.log(f"Logging in to Room: {target_name}...")
 
         async def _login():
-            res = await self.mc.commands.send_login_sync(target_id, pwd, timeout=12)
-            if res is not None:
-                payload = getattr(res, "payload", None) or {}
+            outcome = "timeout"
+            payload = {}
+            try:
+                outcome, payload = await login_with_failed_detection(
+                    self.mc, target_id, pwd, timeout_s=12
+                )
+            except Exception as exc:
+                self.log(f"Login failed-detection unavailable, fallback to send_login_sync: {exc}")
+                res = await self.mc.commands.send_login_sync(target_id, pwd, timeout=12)
+                if res is not None:
+                    outcome = "success"
+                    payload = getattr(res, "payload", None) or {}
+                else:
+                    outcome = "timeout"
+                    payload = {}
+            if outcome == "success":
                 session = self.room_logins.mark_success(target_id, payload)
                 if pwd:
                     self.room_passwords.set(target_id, pwd)
@@ -1578,6 +1683,11 @@ class BrickMeshApp:
                 )
                 self._append_chat_line(target_name, f"* [{time.strftime('%m-%d %H:%M')}] {text}")
                 self.log(f"Room Login OK: {target_name} (can_write={session['can_write']}, perms={session['permissions']})")
+            elif outcome == "failed":
+                self.room_logins.mark_failed(target_id)
+                text = login_outcome_text("failed", target_name)
+                self._append_chat_line(target_name, f"* [{time.strftime('%m-%d %H:%M')}] {text}")
+                self.log(f"Room Login FAILED (złe hasło / brak dostępu): {target_name}")
             else:
                 self.room_logins.mark_timeout(target_id)
                 text = login_outcome_text("timeout", target_name)
@@ -1585,6 +1695,128 @@ class BrickMeshApp:
                 self.log(f"Room Login timeout (not necessarily denied): {target_name}")
 
         asyncio.run_coroutine_threadsafe(_login(), self._loop).result(timeout=16)
+
+    def accept_pending_contact(self, pubkey):
+        """Zaakceptuj oczekujący kontakt (manual_add_contacts).
+
+        Akceptacja = add_contact(kontakt z biblioteki) + usunięcie
+        go z listy oczekujących (pop_pending_contact). Wołane
+        w osobnym wątku (run_in_thread)."""
+        if self.mc is None:
+            self.log("Connect to MeshCore first!")
+            return
+        key = str(pubkey or "").lower()
+        contact = self.pending_contacts.get(key)
+        if contact is None:
+            self.log(f"Pending contact not found: {key[:6]}")
+            return
+        nm = contact.get("adv_name", key[:8]) if isinstance(contact, dict) else key[:8]
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.add_contact(contact), self._loop
+            ).result(timeout=15)
+        except Exception as exc:
+            self.log(f"Accept contact failed ({nm}): {exc}")
+            return
+        try:
+            self.mc.pop_pending_contact(key)
+        except Exception:
+            pass
+        self.pending_contacts.pop(key, None)
+        self.log(f"Zaakceptowano kontakt: {nm} (może już do Ciebie pisać)")
+        self.refresh_nodes()
+
+    def reject_pending_contact(self, pubkey):
+        """Odrzuć oczekujący kontakt (tylko z listy oczekujących).
+
+        Kontakt nie jest jeszcze kontaktem w radiu, więc nie ma
+        czego usuwać z radia — wystarczy pop_pending_contact.
+        Wołane w osobnym wątku (run_in_thread)."""
+        key = str(pubkey or "").lower()
+        contact = self.pending_contacts.get(key)
+        nm = contact.get("adv_name", key[:8]) if isinstance(contact, dict) else key[:8]
+        try:
+            if self.mc is not None:
+                self.mc.pop_pending_contact(key)
+        except Exception:
+            pass
+        self.pending_contacts.pop(key, None)
+        self.log(f"Odrzucono oczekujący kontakt: {nm}")
+        self.refresh_nodes()
+
+    def _apply_flood_scope_thread(self):
+        """Zastosuj zapisany region w radiu (sesja + domyślny)."""
+        if self.mc is None:
+            self.log("Connect to XIAO first.")
+            return
+        scope = self.flood_scope or ""
+        if not scope:
+            self.log("Brak regionu — nic do ustawienia (puste pole).")
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.set_flood_scope(scope), self._loop
+            ).result(timeout=10)
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.set_default_flood_scope(scope), self._loop
+            ).result(timeout=10)
+            self.log(f"Flood scope ustawiony: {scope} (też jako domyślny w radiu)")
+        except Exception as exc:
+            self.log(f"Flood scope failed ({scope}): {exc}")
+
+    def _apply_path_hash_mode_thread(self):
+        """Zastosuj tryb hash ścieżki w radiu (0/1/2)."""
+        if self.mc is None:
+            self.log("Connect to XIAO first.")
+            return
+        mode = self.path_hash_mode
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.set_path_hash_mode(mode), self._loop
+            ).result(timeout=10)
+            self.log(f"Path hash mode: {path_hash_label(mode)}")
+            warn = path_hash_warning(mode)
+            if warn:
+                self.log(warn)
+        except Exception as exc:
+            self.log(f"Path hash mode failed: {exc}")
+
+    def _toggle_manual_add_thread(self):
+        """Przełącz manual_add_contacts w radiu (oczekujący on/off)."""
+        if self.mc is None:
+            self.log("Connect to XIAO first.")
+            return
+        new_val = not bool(self.manual_add_contacts) if self.manual_add_contacts is not None else True
+        try:
+            asyncio.run_coroutine_threadsafe(
+                self.mc.commands.set_manual_add_contacts(new_val), self._loop
+            ).result(timeout=10)
+            self.manual_add_contacts = new_val
+            if new_val:
+                self.log("manual_add_contacts: ON — nowe osoby trafiają na listę oczekujących (Nodes -> Pending Contacts).")
+            else:
+                self.log("manual_add_contacts: OFF — nowe osoby są dodawane automatycznie.")
+        except Exception as exc:
+            self.log(f"manual_add_contacts failed: {exc}")
+
+    def _nodes_items(self):
+        """Pełna lista wierszy zakładki Nodes (public + węzły + stopka).
+
+        Używana i w draw(), i w handle_action(), żeby indeksy się
+        zgadzały (wcześniej handle_action liczył total inaczej niż
+        draw i ostatnie pozycje stopki były nieosiągalne)."""
+        return (
+            ["Channel 0: Public"]
+            + list(self.nodes_list)
+            + [
+                "Refresh Nodes",
+                "Import Contacts (contacts_import.txt)",
+                "Add Contact (OSK)",
+                "Export My Contact (my_contact.txt)",
+                "Show My QR Code",
+                f"Pending Contacts ({len(self.pending_contacts)})",
+            ]
+        )
 
     def export_my_contact(self):
         """Export local XIAO name and public key to my_contact.txt."""
@@ -1689,6 +1921,19 @@ class BrickMeshApp:
                     self.run_in_thread(
                         self.login_room, self.chat_target[0], self.chat_target[1], self.draft_text.strip()
                     )
+            elif self.osk_mode == "flood_scope":
+                norm = normalize_flood_scope(self.draft_text)
+                if norm is None:
+                    self.log("Region: za długa nazwa (max 30 znaków) albo spacje — spróbuj np. gorzow")
+                else:
+                    self.flood_scope = norm
+                    save_settings(
+                        self.protocol, self.preset_idx, self.lang,
+                        flood_scope=norm, path_hash_mode=self.path_hash_mode,
+                    )
+                    self.log(flood_scope_explanation(norm))
+                    if norm and self.mc is not None:
+                        self.run_in_thread(self._apply_flood_scope_thread)
             elif self.osk_mode == "radio":
                 try:
                     parts = [float(x.strip()) for x in self.draft_text.split(",")]
@@ -1950,7 +2195,17 @@ class BrickMeshApp:
             self.osk_row = 0
             self.osk_col = 0
         elif self.tab_idx == 2:  # Nodes & Contacts
-            total = len(self.nodes_list) + 4
+            if self.pending_view:
+                # W widoku oczekujących [A] akceptuje zaznaczony kontakt.
+                lst = pending_contacts_list(self.pending_contacts)
+                if lst:
+                    c = lst[self.pending_idx % len(lst)]
+                    self.run_in_thread(self.accept_pending_contact, c["pubkey"])
+                else:
+                    self.log("Brak oczekujących kontaktów.")
+                return
+            items = self._nodes_items()
+            total = len(items)
             sel = self.selected_idx % total
             if sel == 0:
                 self.chat_target = None
@@ -1980,8 +2235,13 @@ class BrickMeshApp:
                 self.log("Enter: Name,64hex[,type]")
             elif sel == len(self.nodes_list) + 4:
                 self.run_in_thread(self.export_my_contact)
-            else:
+            elif sel == len(self.nodes_list) + 5:
                 self.show_my_qr()
+            else:
+                # Ostatnia pozycja stopki: lista oczekujących.
+                self.pending_view = True
+                self.pending_idx = 0
+                self.log(f"Oczekujący: {len(self.pending_contacts)} — [A] zaakceptuj, [X] odrzuć, [B] wróć")
         elif self.tab_idx == 3:  # Offline Map
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
@@ -2021,7 +2281,7 @@ class BrickMeshApp:
                 else:
                     self.run_in_thread(self.update_from_github)
             else:
-                sel = self.selected_idx % 9
+                sel = self.selected_idx % 12
                 if sel == 0:
                     self.osk_mode = "name"
                     self.draft_text = "BrickMesh"
@@ -2056,8 +2316,32 @@ class BrickMeshApp:
                     self.cycle_font_size(2)
                 elif sel == 7:
                     self.run_in_thread(self.install_dependencies_wifi)
-                else:
+                elif sel == 8:
                     self.run_in_thread(self.update_from_github)
+                elif sel == 9:
+                    # Region MeshCore (flood scope): OSK, puste = brak.
+                    self.osk_mode = "flood_scope"
+                    self.draft_text = (self.flood_scope or "").lstrip("#")
+                    self.osk_open = True
+                    self.osk_row = 0
+                    self.osk_col = 0
+                    self.log("Region (puste = brak): wpisz np. gorzow")
+                elif sel == 10:
+                    # Tryb hash ścieżki: 0 -> 1 -> 2 -> 0.
+                    self.path_hash_mode = next_path_hash_mode(self.path_hash_mode)
+                    save_settings(
+                        self.protocol, self.preset_idx, self.lang,
+                        flood_scope=self.flood_scope,
+                        path_hash_mode=self.path_hash_mode,
+                    )
+                    self.log(f"Path hash: {path_hash_label(self.path_hash_mode)}")
+                    warn = path_hash_warning(self.path_hash_mode)
+                    if warn:
+                        self.log(warn)
+                    self.run_in_thread(self._apply_path_hash_mode_thread)
+                else:
+                    # Manual Add Contacts on/off (oczekujący).
+                    self.run_in_thread(self._toggle_manual_add_thread)
         elif self.tab_idx == 5:  # Flash & Range
             total = 4 + len(self.catalog)
             sel = self.selected_idx % total
@@ -2105,6 +2389,10 @@ class BrickMeshApp:
                 self.osk_col = min(self.osk_col, len(rows[self.osk_row]) - 1)
             if dx != 0:
                 self.osk_col = (self.osk_col + dx) % len(rows[self.osk_row])
+            return
+        if self.pending_view:
+            if dy != 0:
+                self.pending_idx = max(0, self.pending_idx + dy)
             return
 
         if self.tab_idx == 3:  # Offline Map pan
@@ -2186,6 +2474,8 @@ class BrickMeshApp:
                         self.menu_open = False
                     elif self.osk_open:
                         self.draft_text = self.draft_text[:-1]
+                    elif self.pending_view:
+                        self.pending_view = False
                     elif self.focus == "nicklist":
                         self.focus = "content"
                 elif event.button == 6 and self.osk_open:  # X in OSK -> Shift
@@ -2195,7 +2485,9 @@ class BrickMeshApp:
                 elif event.button == 7 and (
                     (self.tab_idx == 1 and self.focus == "nicklist") or self.tab_idx == 2
                 ):  # Y -> Contact Context Menu
-                    if self.contact_menu is not None:
+                    if self.pending_view:
+                        self.pending_view = False
+                    elif self.contact_menu is not None:
                         self.contact_menu = None
                     else:
                         if self.tab_idx == 1:
@@ -2240,8 +2532,14 @@ class BrickMeshApp:
                                 self.chat_target = (nm, tid)
                                 break
                     self.unread_dm.pop(nxt, None)
-                elif event.button == 6 and self.tab_idx == 2:  # X -> Refresh Nodes
-                    self.run_in_thread(self.refresh_nodes)
+                elif event.button == 6 and self.tab_idx == 2:  # X -> Refresh Nodes / w widoku oczekujących: odrzuć zaznaczonego
+                    if self.pending_view:
+                        _lst = pending_contacts_list(self.pending_contacts)
+                        if _lst:
+                            _c = _lst[self.pending_idx % len(_lst)]
+                            self.run_in_thread(self.reject_pending_contact, _c["pubkey"])
+                    else:
+                        self.run_in_thread(self.refresh_nodes)
                 elif event.button == 7 and self.tab_idx == 2:  # Y -> Show node on Map
                     total = len(self.nodes_list) + 4
                     idx_n = self.selected_idx % total
@@ -2497,13 +2795,7 @@ class BrickMeshApp:
         elif self.tab_idx == 2:  # Nodes & Contacts
             self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Menu  [L1] Edit)", True, proto_col), (cx, y))
             y += 34
-            items = ["Channel 0: Public"] + self.nodes_list + [
-                "Refresh Nodes",
-                "Import Contacts (contacts_import.txt)",
-                "Add Contact (OSK)",
-                "Export My Contact (my_contact.txt)",
-                "Show My QR Code",
-            ]
+            items = self._nodes_items()
             sel = self.selected_idx % len(items)
             sel_nm = (
                 self.node_targets.get(items[sel], (items[sel], ""))[0]
@@ -2638,6 +2930,11 @@ class BrickMeshApp:
                 ]
             else:
                 p = RADIO_PRESETS[self.preset_idx]
+                _mac = (
+                    "ON" if self.manual_add_contacts is True
+                    else "OFF" if self.manual_add_contacts is False
+                    else "?"
+                )
                 cfg_items = [
                     "Node Name...",
                     f"Radio Preset: {p[0]} ({p[1]} MHz)",
@@ -2648,6 +2945,9 @@ class BrickMeshApp:
                     f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                     "[Wi-Fi] Update BrickMesh from GitHub",
+                    f"Flood Scope (region): {self.flood_scope or 'brak'} [A] wpisz",
+                    f"Path Hash: {path_hash_label(self.path_hash_mode)} [A] zmień",
+                    f"Manual Add Contacts: {_mac} [A] przełącz",
                 ]
             sel = self.selected_idx % len(cfg_items)
             for idx, label in enumerate(cfg_items):
@@ -2718,6 +3018,8 @@ class BrickMeshApp:
                 ("  Commands: /advert  /ping  /trace  /login <pw>  /clear", TEXT_COLOR),
                 ("  DM: wysylka czeka na ACK (brak ACK = nie doszlo).", TEXT_COLOR),
                 ("  Pokoj: najpierw /login <haslo>. Kanal: bez potwierdzenia.", TEXT_COLOR),
+                ("  Oczekujacy: Nodes -> Pending Contacts ([A] akceptuj).", TEXT_COLOR),
+                ("  Region i hash sciezki: Ustawienia (flood scope / path hash).", TEXT_COLOR),
                 ("", TEXT_COLOR),
                 ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
                 ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
@@ -2766,6 +3068,29 @@ class BrickMeshApp:
                     col = TEXT_COLOR
                 self.screen.blit(self.font_sm.render(lbl, True, col), (px + 22, cy + 2))
                 cy += 32
+        if self.pending_view:
+            # Lista oczekujących kontaktów (manual_add_contacts).
+            pw, ph = 620, 340
+            px, py = (w - pw) // 2, (h - ph) // 2
+            pygame.draw.rect(self.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+            pygame.draw.rect(self.screen, WARN_COLOR, (px, py, pw, ph), 2, border_radius=10)
+            self.screen.blit(self.font_md.render("Oczekujący kontakty", True, WARN_COLOR), (px + 20, py + 14))
+            self.screen.blit(self.font_sm.render("[A] Zaakceptuj  [X] Odrzuć  [B] Wróć", True, MUTED_COLOR), (px + 20, py + 44))
+            _pend_lst = pending_contacts_list(self.pending_contacts)
+            _py = py + 78
+            if not _pend_lst:
+                self.screen.blit(self.font_sm.render("Brak oczekujących. Nowe osoby trafią tu,", True, TEXT_COLOR), (px + 20, _py))
+                self.screen.blit(self.font_sm.render("gdy manual_add_contacts jest ON (Ustawienia).", True, TEXT_COLOR), (px + 20, _py + 24))
+            else:
+                for _pi, _pc in enumerate(_pend_lst[:8]):
+                    _is_sel = _pi == (self.pending_idx % len(_pend_lst))
+                    if _is_sel:
+                        pygame.draw.rect(self.screen, proto_col, (px + 14, _py - 3, pw - 28, 26), border_radius=6)
+                        _col = BG_COLOR
+                    else:
+                        _col = TEXT_COLOR
+                    self.screen.blit(self.font_sm.render(pending_contact_label(_pc)[:52], True, _col), (px + 22, _py))
+                    _py += 30
         if self.trace_popup is not None:
             pw, ph = 560, 170
             px, py = (w - pw) // 2, (h - ph) // 2
