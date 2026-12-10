@@ -243,6 +243,10 @@ class BrickMeshApp:
         self.osk_open = False
         self.osk_shift = False
         self.osk_mode = "msg"
+        self.editing_contact = None
+        self._bat_pct = None
+        self._bat_ts = 0.0
+        self.qr_popup = None
         self.osk_row = 0
         self.osk_col = 0
         self.draft_text = ""
@@ -257,10 +261,28 @@ class BrickMeshApp:
 
         os.makedirs(FIRMWARE_DIR, exist_ok=True)
 
+    def _get_battery_pct(self):
+        """Read TrimUI Brick battery percentage from sysfs (cached 10s)."""
+        now = time.monotonic()
+        if now - self._bat_ts < 10.0:
+            return self._bat_pct
+        self._bat_ts = now
+        try:
+            import glob
+            for p in glob.glob("/sys/class/power_supply/*/capacity"):
+                with open(p, "r", encoding="utf-8") as f:
+                    val = int(f.read().strip())
+                    self._bat_pct = max(0, min(100, val))
+                    return self._bat_pct
+        except Exception:
+            pass
+        return self._bat_pct
+
     def log(self, text):
         """Append a line to the internal log buffer and flush to stdout/log file."""
-        print(f"[BrickMesh] {text}", flush=True)
-        self.logs.append(text)
+        ts_line = f"[{time.strftime('%m-%d %H:%M')}] {text}"
+        print(f"[BrickMesh] {ts_line}", flush=True)
+        self.logs.append(ts_line)
         if len(self.logs) > 50:
             self.logs.pop(0)
         self.status_line = text
@@ -423,7 +445,7 @@ class BrickMeshApp:
                 snr_s = f" ({snr:+.1f}dB)" if snr is not None else ""
                 if isinstance(p, dict) and (p.get("type") == "PRIV" or "pubkey_prefix" in p):
                     sender = _resolve_sender(p.get("pubkey_prefix", ""))
-                    ts_s = time.strftime("%H:%M")
+                    ts_s = time.strftime("%m-%d %H:%M")
                     line = f"[{ts_s}] <{sender}{snr_s}> {txt}"
                     if sender not in self.chat_channels:
                         self.chat_channels.append(sender)
@@ -431,7 +453,7 @@ class BrickMeshApp:
                     if not (self.tab_idx == 1 and self.chat_target and self.chat_target[0] == sender):
                         self.unread_dm[sender] = self.unread_dm.get(sender, 0) + 1
                 else:
-                    ts_s = time.strftime("%H:%M")
+                    ts_s = time.strftime("%m-%d %H:%M")
                     line = f"[{ts_s}{snr_s}] {txt}"
                     self.chat_buffers.setdefault("#Public", []).append(line)
                 self.messages.append(line)
@@ -550,10 +572,10 @@ class BrickMeshApp:
             arg = parts[1].strip() if len(parts) > 1 else ""
             if cmd == "/advert":
                 self.run_in_thread(self.apply_config_action, 2)
-                self._append_chat_line(chan, f"* [{time.strftime('%H:%M')}] Sent Flood Advert")
+                self._append_chat_line(chan, f"* [{time.strftime('%m-%d %H:%M')}] Sent Flood Advert")
             elif cmd == "/ping":
                 self.run_in_thread(self.run_range_ping)
-                self._append_chat_line(chan, f"* [{time.strftime('%H:%M')}] Range ping started")
+                self._append_chat_line(chan, f"* [{time.strftime('%m-%d %H:%M')}] Range ping started")
             elif cmd == "/trace" and self.chat_target:
                 self.run_in_thread(self.run_traceroute, self.chat_target[0], self.chat_target[1])
             elif cmd == "/login" and self.chat_target:
@@ -563,7 +585,7 @@ class BrickMeshApp:
             else:
                 self._append_chat_line(chan, f"* Unknown cmd: {cmd}")
             return
-        ts_s = time.strftime("%H:%M")
+        ts_s = time.strftime("%m-%d %H:%M")
         if self.protocol == "Meshtastic":
             if self.mt is None:
                 self.log("Not connected to Meshtastic! Press Connect first.")
@@ -1395,6 +1417,26 @@ class BrickMeshApp:
             f.write(f"{nm},{pk}\n")
         self.log(f"Exported to my_contact.txt ({nm})")
 
+    def show_my_qr(self):
+        """Generate and display a QR code popup for the local node contact."""
+        if self.mc is None or not isinstance(getattr(self.mc, "self_info", None), dict):
+            self.log("Connect to MeshCore first!")
+            return
+        info = self.mc.self_info
+        nm = info.get("name", "BrickMesh")
+        pk = info.get("public_key", "")
+        if not pk:
+            self.log("No public key available.")
+            return
+        try:
+            import qrcode
+            qr = qrcode.QRCode(version=None, border=2, box_size=1)
+            qr.add_data(f"{nm},{pk}")
+            qr.make(fit=True)
+            self.qr_popup = {"name": nm, "pk": pk, "matrix": qr.get_matrix()}
+        except Exception as exc:
+            self.log(f"QR error: {exc}")
+
     def run_range_ping(self):
         """Send a live MeshCore advert/ping if connected."""
         if self.mc is None:
@@ -1476,6 +1518,65 @@ class BrickMeshApp:
                         self.log(f"Radio set: {parts[0]} MHz")
                 except Exception as exc:
                     self.log(f"Invalid radio format: {exc}")
+            elif self.osk_mode == "add_contact":
+                parts = [p.strip() for p in self.draft_text.replace(";", ",").split(",")]
+                if len(parts) >= 2 and len(parts[1]) >= 64 and self.mc is not None:
+                    nm, pk = parts[0][:31], parts[1][:64].lower()
+                    ctype = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
+                    c = {
+                        "public_key": pk,
+                        "type": ctype,
+                        "flags": 0,
+                        "out_path_len": 255,
+                        "out_path_hash_mode": 0,
+                        "out_path": "",
+                        "adv_name": nm,
+                        "last_advert": 0,
+                        "adv_lat": 0.0,
+                        "adv_lon": 0.0,
+                    }
+                    def _add():
+                        asyncio.run_coroutine_threadsafe(
+                            self.mc.commands.add_contact(c), self._loop
+                        ).result(timeout=10)
+                        self.log(f"Added contact: {nm}")
+                        self.refresh_nodes()
+                    self.run_in_thread(_add)
+                else:
+                    self.log("Format: Name,64hex[,type]")
+            elif self.osk_mode == "edit_contact":
+                if self.editing_contact is not None and self.mc is not None:
+                    old_nm, pk = self.editing_contact
+                    new_nm = self.draft_text.strip()
+                    if not new_nm or new_nm.upper() == "DELETE":
+                        def _del():
+                            asyncio.run_coroutine_threadsafe(
+                                self.mc.commands.remove_contact(pk), self._loop
+                            ).result(timeout=10)
+                            self.log(f"Deleted contact: {old_nm}")
+                            self.refresh_nodes()
+                        self.run_in_thread(_del)
+                    else:
+                        c = {
+                            "public_key": pk,
+                            "type": 1,
+                            "flags": 0,
+                            "out_path_len": 255,
+                            "out_path_hash_mode": 0,
+                            "out_path": "",
+                            "adv_name": new_nm[:31],
+                            "last_advert": 0,
+                            "adv_lat": 0.0,
+                            "adv_lon": 0.0,
+                        }
+                        def _upd():
+                            asyncio.run_coroutine_threadsafe(
+                                self.mc.commands.add_contact(c), self._loop
+                            ).result(timeout=10)
+                            self.log(f"Renamed contact: {old_nm} -> {new_nm[:31]}")
+                            self.refresh_nodes()
+                        self.run_in_thread(_upd)
+                    self.editing_contact = None
             self.draft_text = ""
             self.osk_open = False
         elif key == "CLOSE":
@@ -1661,8 +1762,17 @@ class BrickMeshApp:
                 self.run_in_thread(self.refresh_nodes)
             elif sel == len(self.nodes_list) + 2:
                 self.run_in_thread(self.import_contacts_file)
-            else:
+            elif sel == len(self.nodes_list) + 3:
+                self.osk_mode = "add_contact"
+                self.draft_text = ""
+                self.osk_open = True
+                self.osk_row = 0
+                self.osk_col = 0
+                self.log("Enter: Name,64hex[,type]")
+            elif sel == len(self.nodes_list) + 4:
                 self.run_in_thread(self.export_my_contact)
+            else:
+                self.show_my_qr()
         elif self.tab_idx == 3:  # Offline Map
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
@@ -1846,9 +1956,14 @@ class BrickMeshApp:
                 self.handle_nav(hx, -hy)
             elif event.type == pygame.JOYBUTTONDOWN:
                 if event.button == 5:  # A (Trimui Brick Knulli)
-                    self.handle_action()
+                    if self.qr_popup is not None:
+                        self.qr_popup = None
+                    else:
+                        self.handle_action()
                 elif event.button == 4:  # B (Trimui Brick Knulli)
-                    if self.contact_menu is not None:
+                    if self.qr_popup is not None:
+                        self.qr_popup = None
+                    elif self.contact_menu is not None:
                         self.contact_menu = None
                     elif self.trace_popup is not None:
                         self.trace_popup = None
@@ -1878,12 +1993,25 @@ class BrickMeshApp:
                             n_items = ["Status", "#Public (Ch 0)"] + self.nodes_list + [f"@{self.xiao_status['name']} (You)"]
                             idx_n = (self.nick_idx % len(n_items)) - 1
                         else:
-                            t_items = ["Channel 0: Public"] + self.nodes_list + ["Refresh", "Import", "Export"]
+                            t_items = ["Channel 0: Public"] + self.nodes_list + ["Refresh", "Import", "Add", "Export"]
                             idx_n = self.selected_idx % len(t_items)
                         if 1 <= idx_n <= len(self.nodes_list):
                             entry = self.nodes_list[idx_n - 1]
                             nm, tid = self.node_targets.get(entry, (entry, entry))
                             self.contact_menu = {"name": nm, "id": tid, "idx": 0}
+                elif event.button == 8 and self.tab_idx == 2 and not self.osk_open:  # L1 in Nodes -> Edit/Delete Contact
+                    t_items = ["Channel 0: Public"] + self.nodes_list + ["Refresh", "Import", "Add", "Export"]
+                    idx_n = self.selected_idx % len(t_items)
+                    if 1 <= idx_n <= len(self.nodes_list):
+                        entry = self.nodes_list[idx_n - 1]
+                        nm, tid = self.node_targets.get(entry, (entry, entry))
+                        self.editing_contact = (nm, tid)
+                        self.osk_mode = "edit_contact"
+                        self.draft_text = nm
+                        self.osk_open = True
+                        self.osk_row = 0
+                        self.osk_col = 0
+                        self.log(f"Edit '{nm}' (empty or DELETE to remove)")
                 elif event.button in (6, 7) and self.tab_idx == 1:  # X/Y in Chat -> Cycle mIRC windows
                     step = 1 if event.button == 6 else -1
                     cur = "Status" if self.status_view else (self.chat_target[0] if self.chat_target else "#Public")
@@ -2008,15 +2136,25 @@ class BrickMeshApp:
             badge_txt, badge_col = "CONNECTED", proto_col
         else:
             badge_txt, badge_col = "OFFLINE", ERR_COLOR
+        bat_pct = self._get_battery_pct()
+        bat_txt = f"{bat_pct}%" if bat_pct is not None else "--%"
+        bat_col = proto_col if (bat_pct is None or bat_pct > 25) else ERR_COLOR
+        bat_surf = self.font_sm.render(bat_txt, True, BG_COLOR)
+        bat_w = bat_surf.get_width() + 16
+        bat_x = w - bat_w - 26
+        pygame.draw.rect(self.screen, bat_col, (bat_x, 20, bat_w, 28), border_radius=14)
+        self.screen.blit(bat_surf, (bat_x + 8, 24))
+
         badge = self.font_sm.render(badge_txt, True, BG_COLOR)
         bw = badge.get_width() + 18
-        pygame.draw.rect(self.screen, badge_col, (w - bw - 26, 20, bw, 28), border_radius=14)
-        self.screen.blit(badge, (w - bw - 17, 24))
+        bx_pill = bat_x - bw - 10
+        pygame.draw.rect(self.screen, badge_col, (bx_pill, 20, bw, 28), border_radius=14)
+        self.screen.blit(badge, (bx_pill + 9, 24))
 
         # Protocol Pill next to Status Pill
         p_surf = self.font_sm.render(self.protocol.upper(), True, BG_COLOR)
         pw_pill = p_surf.get_width() + 18
-        px_pill = w - bw - pw_pill - 36
+        px_pill = bx_pill - pw_pill - 10
         pygame.draw.rect(self.screen, proto_col, (px_pill, 20, pw_pill, 28), border_radius=14)
         self.screen.blit(p_surf, (px_pill + 9, 24))
 
@@ -2148,12 +2286,14 @@ class BrickMeshApp:
                 self.screen.blit(self.font_sm.render(lbl, True, ncol), (nx, ny))
                 ny += 24
         elif self.tab_idx == 2:  # Nodes & Contacts
-            self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Map)", True, proto_col), (cx, y))
+            self.screen.blit(self.font_md.render("Nodes & Contacts ([A] DM  [X] Refresh  [Y] Menu  [L1] Edit)", True, proto_col), (cx, y))
             y += 34
             items = ["Channel 0: Public"] + self.nodes_list + [
                 "Refresh Nodes",
                 "Import Contacts (contacts_import.txt)",
+                "Add Contact (OSK)",
                 "Export My Contact (my_contact.txt)",
+                "Show My QR Code",
             ]
             sel = self.selected_idx % len(items)
             sel_nm = (
@@ -2490,6 +2630,29 @@ class BrickMeshApp:
             self.status_line, True, WARN_COLOR if self.busy else TEXT_COLOR
         )
         self.screen.blit(status_surf, (20, h - 32))
+
+        if self.qr_popup is not None:
+            mat = self.qr_popup["matrix"]
+            n_mod = len(mat)
+            cell = max(4, min(8, 320 // max(1, n_mod)))
+            qr_sz = n_mod * cell
+            box_w = max(360, qr_sz + 48)
+            box_h = qr_sz + 100
+            bx = (w - box_w) // 2
+            by = (h - box_h) // 2
+            pygame.draw.rect(self.screen, CARD_BG, (bx, by, box_w, box_h), border_radius=12)
+            pygame.draw.rect(self.screen, proto_col, (bx, by, box_w, box_h), 2, border_radius=12)
+            title_s = self.font_md.render(f"My QR: {self.qr_popup['name']}", True, proto_col)
+            self.screen.blit(title_s, (bx + (box_w - title_s.get_width()) // 2, by + 14))
+            qx = bx + (box_w - qr_sz) // 2
+            qy = by + 48
+            pygame.draw.rect(self.screen, (255, 255, 255), (qx, qy, qr_sz, qr_sz))
+            for r_i, row in enumerate(mat):
+                for c_i, val in enumerate(row):
+                    if val:
+                        pygame.draw.rect(self.screen, (0, 0, 0), (qx + c_i * cell, qy + r_i * cell, cell, cell))
+            hint_s = self.font_sm.render("[A / B] Close", True, MUTED_COLOR)
+            self.screen.blit(hint_s, (bx + (box_w - hint_s.get_width()) // 2, by + box_h - 32))
 
         pygame.display.flip()
 

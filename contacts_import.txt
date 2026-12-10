@@ -1,2 +1,3 @@
 # Format: Name,64char_hex_public_key[,type] (type: 1=Chat, 2=Repeater, 3=Room)
 Gorzow Room,d83f4f3b3fe9712e8039c6ef457d62d5984a5c44e8650a2719eb4743e52ac465,3
+Kontakt,bf957717a63aac2ffcf82ba719366372d730b97915514f3a94306210c3d7130e,1
