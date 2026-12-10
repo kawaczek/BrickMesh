@@ -129,7 +129,8 @@ def test_dm_precheck_room_is_not_dm():
 
 def test_dm_precheck_unknown_contact_warns_mutual():
     w = dm_precheck(1, "Janek", False, -1)
-    assert any("dodać" in x for x in w)
+    assert any("kontaktach" in x for x in w)
+    assert any("dodania" in x for x in w)
     assert any("flood" in x.lower() for x in w)
 
 
