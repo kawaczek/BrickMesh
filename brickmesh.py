@@ -2970,6 +2970,8 @@ class BrickMeshApp:
                 ("MeshCore & Meshtastic communicator + flasher for Trimui Brick (Knulli).", TEXT_COLOR),
                 ("Hardware: Seeed XIAO ESP32-S3 + Wio-SX1262 (userspace pyusb CDC-ACM).", MUTED_COLOR),
                 ("Platform: Trimui Brick (Knulli / PortMaster) | Vibecoded with Gemini 4 Hydrogen.", MUTED_COLOR),
+                ("Wersja Muse (2026-12-11): poprawki MeshCore zrobione z Muse.", proto_col),
+                ("  DM czeka na ACK, pokoje z loginem, pending contacts, region/hash.", MUTED_COLOR),
                 ("", TEXT_COLOR),
                 ("Controls:", proto_col),
                 ("  [Menu] Open Tabs   [A] Confirm / Open   [B] Back / Cancel", TEXT_COLOR),
