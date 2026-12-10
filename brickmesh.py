@@ -13,6 +13,40 @@ import traceback
 import urllib.request
 import zipfile
 
+# Krok 1 modularizacji: czyste funkcje pomocnicze w brickmesh_utils.py.
+# Importowane pod oryginalnymi nazwami, żeby wywołania w tym pliku
+# działały bez zmian. Funkcje statyczne klasy są niżej tylko aliasami.
+from brickmesh_utils import (
+    ROLE_DESCRIPTIONS,
+    _format_last_seen as _format_last_seen_fn,
+    _format_node_name as _format_node_name_fn,
+    _node_group_key as _node_group_key_fn,
+    get_role_description,
+    haversine_km,
+)
+
+# Poprawki MeshCore (specyfikacja, checklista 22 punktów):
+# brickmesh_delivery.py — ACK, retry, limity, dedup, typ kontaktu.
+# brickmesh_rooms.py — logowanie do pokoi, uprawnienia, hasła per pokój.
+from brickmesh_delivery import (
+    MAX_DM_CHARS,
+    MAX_ROOM_POST_CHARS,
+    DeliveryTracker,
+    MessageDedup,
+    contact_type_label,
+    describe_path_len,
+    dm_precheck,
+    no_ack_advice,
+    send_dm_with_ack,
+    split_message,
+)
+from brickmesh_rooms import (
+    RoomLoginState,
+    RoomPasswordStore,
+    login_outcome_text,
+    room_post_precheck,
+)
+
 try:
     import pygame
 except ImportError:
@@ -25,12 +59,8 @@ CATALOG_PATH = os.path.join(APP_DIR, "firmware_catalog.json")
 BLE_CONFIG_PATH = os.path.join(APP_DIR, "ble_config.json")
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
 
-ROLE_DESCRIPTIONS = {
-    "companion_radio_ble": "Personal radio over Bluetooth (great with a powerbank).",
-    "companion_radio_usb": "Personal radio over USB-C cable (no BLE pairing needed).",
-    "repeater": "Fixed network relay node (extends mesh coverage).",
-    "room_server": "Local chat server (stores and forwards messages).",
-}
+# ROLE_DESCRIPTIONS przeniesione do brickmesh_utils.py (krok 1 modularizacji)
+# i importowane na górze pliku, żeby nazwa nadal istniała w tym module.
 
 BG_COLOR = (16, 20, 28)
 PANEL_COLOR = (26, 32, 46)
@@ -124,15 +154,8 @@ CHAT_HISTORY_PATH = os.path.join(APP_DIR, "chat_history.json")
 SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzędzia", "Konsola", "O aplikacji"]
 
 
-def haversine_km(lat1, lon1, lat2, lon2):
-    """Return great-circle distance in km between two WGS84 coordinates."""
-    import math
-    r = 6371.0
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp = math.radians(lat2 - lat1)
-    dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
+# haversine_km() przeniesione do brickmesh_utils.py (krok 1 modularizacji)
+# i importowane na górze pliku.
 
 
 def load_settings():
@@ -158,13 +181,8 @@ def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None,
         json.dump(data, f, indent=2)
 
 
-def get_role_description(name):
-    """Return a short English description for a firmware role."""
-    low = name.lower()
-    for key, desc in ROLE_DESCRIPTIONS.items():
-        if key in low:
-            return desc
-    return "MeshCore firmware for XIAO ESP32-S3 + Wio-SX1262."
+# get_role_description() przeniesione do brickmesh_utils.py
+# (krok 1 modularizacji) i importowane na górze pliku.
 
 
 class BrickMeshApp:
@@ -208,6 +226,24 @@ class BrickMeshApp:
         self.lang = _st.get("lang", "EN")
         self.nodes_list = []
         self.node_targets = {}
+        # Typ kontaktu (1/2/3/4) i znana trasa (out_path_len) per klucz
+        # publiczny — potrzebne do ostrzeżeń przed wysłaniem DM-a
+        # (checklista pkt 4, 13, 18). Wypełnia _refresh_nodes_async().
+        self.contact_types = {}
+        self.contact_paths = {}
+        # Poprawki MeshCore: dostarczanie DM (ACK, max 8 pending),
+        # dedup przychodzących wiadomości, stan logowania do pokoi
+        # i hasła do pokoi per klucz publiczny (pkt 1, 7, 8, 15, 16).
+        self.delivery_tracker = DeliveryTracker()
+        self.msg_dedup = MessageDedup()
+        self.room_logins = RoomLoginState()
+        self.room_passwords = RoomPasswordStore(
+            os.path.join(APP_DIR, "room_passwords.json")
+        )
+        self.manual_add_contacts = None
+        self.device_info = {}
+        self.flood_scope = ""
+        self._dm_warned = set()
         self.unread_dm = {}
         self.chat_target = None
         self.node_coords = {}
@@ -442,6 +478,12 @@ class BrickMeshApp:
                 snr = p.get("SNR") if isinstance(p, dict) else None
                 if snr is not None:
                     self.last_rx_snr = snr
+                # Dedup (pkt 16): ta sama wiadomość może przyjść przez
+                # MESSAGES_WAITING i przez push, a flood ma duplikaty.
+                _prefix = p.get("pubkey_prefix", "") if isinstance(p, dict) else ""
+                _ts = p.get("timestamp") if isinstance(p, dict) else None
+                if self.msg_dedup.is_duplicate(_prefix, _ts, txt):
+                    return
                 snr_s = f" ({snr:+.1f}dB)" if snr is not None else ""
                 if isinstance(p, dict) and (p.get("type") == "PRIV" or "pubkey_prefix" in p):
                     sender = _resolve_sender(p.get("pubkey_prefix", ""))
@@ -480,6 +522,15 @@ class BrickMeshApp:
                     self.nodes_list.append(entry)
                     self.nodes_list.sort(key=self._node_group_key)
                     self.node_targets[entry] = (dname, pk or entry)
+                    if pk:
+                        try:
+                            self.contact_types[str(pk).lower()] = int(c.get("type", 1) or 1)
+                        except Exception:
+                            pass
+                        try:
+                            self.contact_paths[str(pk).lower()] = int(c.get("out_path_len", -1))
+                        except Exception:
+                            pass
                     self.log(f"Node: {dname} ({seen})")
                     lat = c.get("adv_lat", 0.0)
                     lon = c.get("adv_lon", 0.0)
@@ -502,6 +553,54 @@ class BrickMeshApp:
                 except Exception:
                     pass
             await self._refresh_nodes_async()
+            # Poprawki MeshCore po połączeniu (pkt 11, 12, 19, 21):
+            # zegar radia (zły zegar psuje logowanie do pokoju i
+            # catch-up postów), manual_add_contacts z SELF_INFO,
+            # limity z DEVICE_INFO (nie zakładamy 8 kanałów / 32 kontaktów).
+            try:
+                await mc.commands.set_time(int(time.time()))
+                self.log("Radio clock synced.")
+            except Exception as exc:
+                self.log(f"Clock sync failed: {exc}")
+            try:
+                _info = mc.self_info if isinstance(getattr(mc, "self_info", None), dict) else {}
+                if "manual_add_contacts" in _info:
+                    self.manual_add_contacts = bool(_info.get("manual_add_contacts"))
+                    if self.manual_add_contacts:
+                        self.log("UWAGA: manual_add_contacts jest WŁĄCZONE — nowe osoby trafiają na listę oczekujących i nie mogą do Ciebie pisać, dopóki ich nie zaakceptujesz.")
+            except Exception:
+                pass
+            try:
+                _dev = await mc.commands.send_device_query()
+                _dp = getattr(_dev, "payload", None) or {}
+                if isinstance(_dp, dict) and _dp:
+                    self.device_info = _dp
+                    self.log(f"Device: max_contacts={_dp.get('max_contacts', '?')} max_channels={_dp.get('max_channels', '?')}")
+            except Exception:
+                pass
+            # Ponowne logowanie do pokoi z zapisanymi hasłami (pkt 8):
+            # radio nie pamięta haseł, sesja jest per połączenie.
+            try:
+                _saved = dict(self.room_passwords.passwords)
+                _to_login = []
+                for _pk, _pw in _saved.items():
+                    for _ent, (_n, _t) in self.node_targets.items():
+                        if isinstance(_t, str) and _t.lower() == _pk.lower():
+                            _to_login.append((_n, _pk, _pw))
+                            break
+                if _to_login:
+                    # Osobny wątek (nie run_in_thread — jego strażnik
+                    # busy pozwoliłby tylko na jedno logowanie).
+                    def _relogin_all():
+                        for _n, _pk, _pw in _to_login:
+                            try:
+                                self.login_room(_n, _pk, _pw)
+                            except Exception as exc:
+                                self.log(f"Room re-login failed ({_n}): {exc}")
+
+                    threading.Thread(target=_relogin_all, daemon=True).start()
+            except Exception:
+                pass
 
         asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=25)
 
@@ -605,19 +704,96 @@ class BrickMeshApp:
             return
 
         target = self.chat_target
+        if target is None:
+            # Kanał publiczny: NIE MA ACK — nigdy nie pokazuj, że doszło.
+            # Limit 133 znaki, dzielenie na kawałki (pkt 3, 17).
+            for chunk in split_message(raw, MAX_DM_CHARS):
+                threading.Thread(
+                    target=self._send_channel_thread, args=(chunk, ts_s), daemon=True
+                ).start()
+            return
 
-        async def _send():
-            if target is not None:
-                target_name, target_id = target
-                await self.mc.commands.send_msg(target_id, raw)
-                self._append_chat_line(target_name, f"[{ts_s}] <You> {raw}")
-                self.log(f"DM -> {target_name}: {raw}")
-            else:
-                await self.mc.commands.send_chan_msg(0, raw)
-                self._append_chat_line("#Public", f"[{ts_s}] <You> {raw}")
-                self.log(f"Sent: {raw}")
+        target_name, target_id = target
+        ctype = self.contact_types.get(str(target_id).lower(), 1)
+        in_contacts = str(target_id).lower() in self.contact_types
+        out_len = self.contact_paths.get(str(target_id).lower(), -1)
+        if ctype == 3:
+            # Pokój: post to DM do serwera pokoju, tylko po zalogowaniu
+            # i tylko z prawem pisania (pkt 7, 9). Bez logowania post
+            # nie zapisuje się — nie udawaj wysłania.
+            warn = room_post_precheck(self.room_logins, target_id, target_name)
+            if warn:
+                self._append_chat_line(target_name, f"* [{ts_s}] {warn}")
+                self.log(f"Room post blocked ({target_name}): not logged in / read-only")
+                return
+            for chunk in split_message(raw, MAX_ROOM_POST_CHARS):
+                threading.Thread(
+                    target=self._send_dm_thread,
+                    args=(target_name, target_id, chunk, ts_s, out_len),
+                    daemon=True,
+                ).start()
+            return
+        # DM do użytkownika: ostrzeżenia raz per cel (pkt 4, 18),
+        # potem wysyłka z ACK w osobnym wątku (pkt 1, 2, 15).
+        for warn in dm_precheck(ctype, target_name, in_contacts, out_len):
+            key = (target_id, warn)
+            if key not in self._dm_warned:
+                self._dm_warned.add(key)
+                self._append_chat_line(target_name, f"* [{ts_s}] {warn}")
+        if self.delivery_tracker.backpressure():
+            self._append_chat_line(
+                target_name,
+                f"* [{ts_s}] Za dużo oczekujących wiadomości (max 8 ACK-ów) — poczekaj chwilę.",
+            )
+            return
+        for chunk in split_message(raw, MAX_DM_CHARS):
+            threading.Thread(
+                target=self._send_dm_thread,
+                args=(target_name, target_id, chunk, ts_s, out_len),
+                daemon=True,
+            ).start()
 
-        asyncio.run_coroutine_threadsafe(_send(), self._loop)
+    def _send_dm_thread(self, target_name, target_id, text, ts_s, out_len=-1):
+        """Wyślij DM w osobnym wątku i dopisz wynik do czatu.
+
+        MSG_SENT != dostarczono: dopiero ACK z send_msg_with_retry
+        znaczy, że wiadomość doszła. Brak ACK = komunikat w czacie,
+        nie udawane '<You>' (pkt 1, 2, 5)."""
+        try:
+            delivered, _res = asyncio.run_coroutine_threadsafe(
+                send_dm_with_ack(self.mc, target_id, text, out_path_len=out_len),
+                self._loop,
+            ).result(timeout=90)
+        except Exception as exc:
+            delivered = False
+            self.log(f"DM error ({target_name}): {exc}")
+        if delivered:
+            self._append_chat_line(target_name, f"[{ts_s}] <You> {text}")
+            self.log(f"DM delivered -> {target_name}: {text}")
+        else:
+            self._append_chat_line(
+                target_name,
+                f"* [{ts_s}] NIE DOSZŁO do {target_name}: {text} — {no_ack_advice()}",
+            )
+            self.log(f"DM NOT delivered -> {target_name}: {text}")
+
+    def _send_channel_thread(self, text, ts_s):
+        """Wyślij wiadomość na kanał 0. Kanały nie mają ACK (pkt 3)."""
+        try:
+            res = asyncio.run_coroutine_threadsafe(
+                self.mc.commands.send_chan_msg(0, text), self._loop
+            ).result(timeout=15)
+            rtype = getattr(getattr(res, "type", None), "value", getattr(res, "type", ""))
+            if rtype in ("command_error", "ERROR"):
+                self._append_chat_line("#Public", f"* [{ts_s}] Błąd wysyłki na kanał: {text}")
+                self.log(f"Channel send error: {res}")
+                return
+        except Exception as exc:
+            self._append_chat_line("#Public", f"* [{ts_s}] Błąd wysyłki na kanał: {exc}")
+            self.log(f"Channel send error: {exc}")
+            return
+        self._append_chat_line("#Public", f"[{ts_s}] <You> {text} (kanał — bez potwierdzenia)")
+        self.log(f"Sent (channel, no ACK): {text}")
 
     @staticmethod
     def _load_chat_history():
@@ -908,7 +1084,7 @@ class BrickMeshApp:
     def update_from_github(self):
         """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
         base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "ble_nus_bridge.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "ble_nus_bridge.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
         try:
             staged = {}
@@ -987,46 +1163,13 @@ class BrickMeshApp:
         save_settings(self.protocol, self.preset_idx, self.lang, font_delta=self.font_delta)
         self.log(f"Font size: {18 + self.font_delta}pt")
 
-    @staticmethod
-    def _node_group_key(entry):
-        """Sort key: #Rooms (0), -Repeaters (1), Users (2)."""
-        if entry.startswith("#"):
-            return (0, entry.lower())
-        if entry.startswith("-"):
-            return (1, entry.lower())
-        return (2, entry.lower())
-
-    @staticmethod
-    def _format_node_name(nm, ctype=1):
-        """Prefix Room Servers with # and Repeaters with - (mIRC style)."""
-        try:
-            t = int(ctype)
-        except Exception:
-            t = 1
-        if t == 3:
-            return nm if nm.startswith("#") else f"#{nm}"
-        if t == 2:
-            return nm if nm.startswith("-") else f"-{nm}"
-        return nm
-
-    @staticmethod
-    def _format_last_seen(ts):
-        """Format Unix timestamp into a compact last-seen label."""
-        if not ts or ts <= 0:
-            return "?"
-        now = time.time()
-        diff = int(now - ts)
-        if now > 1700000000 and 0 <= diff < 365 * 86400:
-            if diff < 60:
-                return f"{diff}s ago"
-            if diff < 3600:
-                return f"{diff // 60}m ago"
-            if diff < 86400:
-                return f"{diff // 3600}h ago"
-            return f"{diff // 86400}d ago"
-        if ts > 1500000000:
-            return time.strftime("%m-%d %H:%M", time.localtime(ts))
-        return f"t={ts}"
+    # Czyste helpery przeniesione do brickmesh_utils.py (krok 1 modularizacji).
+    # Logika mieszka w brickmesh_utils; tu tylko aliasy, żeby wywołania
+    # self._node_group_key / self._format_node_name / self._format_last_seen
+    # działały bez zmian (m.in. sort(key=self._node_group_key)).
+    _node_group_key = staticmethod(_node_group_key_fn)
+    _format_node_name = staticmethod(_format_node_name_fn)
+    _format_last_seen = staticmethod(_format_last_seen_fn)
 
     async def _refresh_nodes_async(self):
         """Fetch contacts/nodes from active MeshCore session."""
@@ -1056,6 +1199,20 @@ class BrickMeshApp:
                 self.nodes_list = [r[2] for r in rows]
                 for _, _, entry, dname, k in rows:
                     self.node_targets[entry] = (dname, k)
+                # Typ i trasa per klucz publiczny (pkt 13, 18): potrzebne
+                # do ostrzeżeń przed DM-em i do wyboru timeoutu ACK.
+                self.contact_types = {}
+                self.contact_paths = {}
+                for k, v in contacts.items():
+                    if isinstance(v, dict):
+                        try:
+                            self.contact_types[str(k).lower()] = int(v.get("type", 1) or 1)
+                        except Exception:
+                            self.contact_types[str(k).lower()] = 1
+                        try:
+                            self.contact_paths[str(k).lower()] = int(v.get("out_path_len", -1))
+                        except Exception:
+                            self.contact_paths[str(k).lower()] = -1
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
@@ -1387,20 +1544,45 @@ class BrickMeshApp:
             self.refresh_nodes()
 
     def login_room(self, target_name, target_id, pwd):
-        """Send MeshCore Room Server login command."""
+        """Logowanie do pokoju MeshCore (pkt 6, 7, 8, 10).
+
+        W meshcore 2.3.22 send_login_sync() czeka TYLKO na LOGIN_SUCCESS
+        i zwraca None przy timeoutcie — None NIE znaczy na pewno
+        „złe hasło" (login wielohopowy może się udać mimo timeoutu).
+        Wynik pokazujemy W CZACIE, nie tylko w logach, a hasło
+        zapisujemy per pokój dopiero po udanym logowaniu."""
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
+        pwd = (pwd or "").strip()
+        if not pwd:
+            # Puste hasło = próba gościa bez hasła; pokój może ją
+            # przyjąć jako tylko-do-odczytu albo odrzucić (pkt 7).
+            self._append_chat_line(
+                target_name,
+                f"* [{time.strftime('%m-%d %H:%M')}] Logowanie do {target_name} bez hasła — pokój może przyjąć je tylko do odczytu.",
+            )
         self.log(f"Logging in to Room: {target_name}...")
 
         async def _login():
             res = await self.mc.commands.send_login_sync(target_id, pwd, timeout=12)
             if res is not None:
-                self.messages.append(f"[Room] Logged in to {target_name}")
-                self._save_chat_history()
-                self.log(f"Room Login OK: {target_name}")
+                payload = getattr(res, "payload", None) or {}
+                session = self.room_logins.mark_success(target_id, payload)
+                if pwd:
+                    self.room_passwords.set(target_id, pwd)
+                text = login_outcome_text(
+                    "success", target_name,
+                    can_write=session["can_write"],
+                    permissions=session["permissions"],
+                )
+                self._append_chat_line(target_name, f"* [{time.strftime('%m-%d %H:%M')}] {text}")
+                self.log(f"Room Login OK: {target_name} (can_write={session['can_write']}, perms={session['permissions']})")
             else:
-                self.log(f"Room Login timeout/denied: {target_name}")
+                self.room_logins.mark_timeout(target_id)
+                text = login_outcome_text("timeout", target_name)
+                self._append_chat_line(target_name, f"* [{time.strftime('%m-%d %H:%M')}] {text}")
+                self.log(f"Room Login timeout (not necessarily denied): {target_name}")
 
         asyncio.run_coroutine_threadsafe(_login(), self._loop).result(timeout=16)
 
@@ -1602,6 +1784,33 @@ class BrickMeshApp:
                 self.tab_idx = 1
                 self.focus = "content"
                 self.selected_idx = 0
+                # Podpowiedź w czacie przy otwarciu (pkt 4, 9, 18):
+                # pokój wymaga logowania, repeater/czujnik to nie czat,
+                # a DM wymaga wzajemnego dodania do znajomych.
+                _ctype = self.contact_types.get(str(tid).lower(), 1)
+                _ts = time.strftime("%m-%d %H:%M")
+                if _ctype == 3:
+                    _warn = room_post_precheck(self.room_logins, tid, nm)
+                    if _warn:
+                        self._append_chat_line(nm, f"* [{_ts}] {_warn}")
+                    else:
+                        _plen = self.contact_paths.get(str(tid).lower(), -1)
+                        self._append_chat_line(
+                            nm,
+                            f"* [{_ts}] Pokój {nm} — zalogowany, możesz pisać "
+                            f"(trasa: {describe_path_len(_plen)}).",
+                        )
+                elif _ctype in (2, 4):
+                    self._append_chat_line(
+                        nm,
+                        f"* [{_ts}] {nm} to {contact_type_label(_ctype)} — to nie jest czat. "
+                        "Użyj logowania/admina/CLI albo telemetrii.",
+                    )
+                else:
+                    _in = str(tid).lower() in self.contact_types
+                    _plen = self.contact_paths.get(str(tid).lower(), -1)
+                    for _w in dm_precheck(_ctype, nm, _in, _plen):
+                        self._append_chat_line(nm, f"* [{_ts}] {_w}")
             elif act == 1:  # Traceroute
                 self.run_in_thread(self.run_traceroute, nm, tid)
             elif act == 2:  # Show on Map
@@ -2507,6 +2716,8 @@ class BrickMeshApp:
                 ("mIRC Chat & Contacts:", proto_col),
                 ("  #Room (Room Server) | -Repeater | User | @You | Status window", TEXT_COLOR),
                 ("  Commands: /advert  /ping  /trace  /login <pw>  /clear", TEXT_COLOR),
+                ("  DM: wysylka czeka na ACK (brak ACK = nie doszlo).", TEXT_COLOR),
+                ("  Pokoj: najpierw /login <haslo>. Kanal: bez potwierdzenia.", TEXT_COLOR),
                 ("", TEXT_COLOR),
                 ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
                 ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
