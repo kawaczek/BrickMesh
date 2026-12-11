@@ -29,10 +29,8 @@ class UsbCdcSerial:
                 raise RuntimeError("No XIAO ESP32-S3 USB device found")
             vid, pid = found
 
-        self.dev = usb.core.find(idVendor=vid, idProduct=pid)
-        if self.dev is None:
-            raise RuntimeError(f"USB device {vid:04x}:{pid:04x} not found")
-
+        self.vid = vid
+        self.pid = pid
         self.baudrate = baudrate
         self.timeout = timeout
         self.port = f"usb:{vid:04x}:{pid:04x}"
@@ -41,6 +39,18 @@ class UsbCdcSerial:
         self._dtr = False
         self._rts = False
         self._usb_lock = threading.Lock()
+        self.dev = None
+        self.ep_out = None
+        self.ep_in = None
+        self.comm_intf = 0
+        self._open_device()
+
+    def _open_device(self):
+        """Otworz urzadzenie USB i znajdz endpointy CDC (uzywane tez
+        przez _reconnect() po re-enumeracji ukladu w trakcie flasha)."""
+        self.dev = usb.core.find(idVendor=self.vid, idProduct=self.pid)
+        if self.dev is None:
+            raise RuntimeError(f"USB device {self.vid:04x}:{self.pid:04x} not found")
 
         for cfg in self.dev:
             for intf in cfg:
@@ -80,6 +90,27 @@ class UsbCdcSerial:
         time.sleep(0.05)
         self.setDTR(True)
         self.reset_input_buffer()
+
+    def _reconnect(self):
+        """Urzadzenie zniknelo z magistrali (reset/re-enumeracja w trakcie
+        flasha) — znajdz je jeszcze raz i otworz od nowa. Zwraca True,
+        gdy sie udalo. Bez tego stary uchwyt jest martwy, a odczyty
+        zwracaja puste dane, co esptool bierze za koniec strumienia."""
+        try:
+            if self.dev is not None:
+                usb.util.dispose_resources(self.dev)
+        except Exception:
+            pass
+        self.dev = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            try:
+                self._open_device()
+                self._send_control_line_state()
+                return True
+            except Exception:
+                time.sleep(0.2)
+        return False
 
     def _send_control_line_state(self):
         val = (1 if self._dtr else 0) | (2 if self._rts else 0)
@@ -121,19 +152,36 @@ class UsbCdcSerial:
         return self.in_waiting
 
     def _poll_rx(self, timeout_ms=15):
-        with self._usb_lock:
-            while True:
-                try:
-                    data = self.ep_in.read(64, timeout=timeout_ms)
-                    if data:
-                        self._rx_buf.extend(data)
-                        timeout_ms = 5
-                    else:
+        # Wczesniej kazdy USBError (nie tylko timeout) byl po cichu
+        # lykany i zwracano puste dane — po re-enumeracji urzadzenia
+        # esptool widzial EOF w srodku zapisu ("No more data to read").
+        # Teraz: sprobuj wyczyscic stall i polaczyc sie od nowa; jak sie
+        # nie da, RZUC blad, zeby wywolujacy mogl ponowic probe swiezo.
+        for _attempt in range(2):
+            error = False
+            with self._usb_lock:
+                while True:
+                    try:
+                        data = self.ep_in.read(64, timeout=timeout_ms)
+                        if data:
+                            self._rx_buf.extend(data)
+                            timeout_ms = 5
+                        else:
+                            break
+                    except usb.core.USBTimeoutError:
                         break
-                except usb.core.USBTimeoutError:
-                    break
-                except usb.core.USBError:
-                    break
+                    except usb.core.USBError:
+                        error = True
+                        break
+            if not error:
+                return
+            try:
+                self.dev.clear_halt(self.ep_in)
+            except Exception:
+                pass
+            if self._reconnect():
+                continue
+            raise usb.core.USBError("USB device lost (XIAO re-enumerated?)")
 
     def read(self, size=1):
         if not self._rx_buf:
@@ -145,8 +193,18 @@ class UsbCdcSerial:
     def write(self, data):
         if isinstance(data, str):
             data = data.encode("latin1")
-        with self._usb_lock:
-            return self.ep_out.write(data, timeout=1000)
+        for _attempt in range(2):
+            try:
+                with self._usb_lock:
+                    return self.ep_out.write(data, timeout=1000)
+            except usb.core.USBError:
+                try:
+                    self.dev.clear_halt(self.ep_out)
+                except Exception:
+                    pass
+                if self._reconnect():
+                    continue
+                raise
 
     def flush(self):
         pass

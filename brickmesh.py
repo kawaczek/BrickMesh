@@ -987,91 +987,23 @@ class BrickMeshApp:
             self.log("No Xiao_S3_WIO *-merged.bin found.")
 
     def download_and_flash(self, item):
-        """Download firmware .bin over Wi-Fi if needed, then flash via esptool."""
-        filename = item["filename"]
-        local_path = os.path.join(FIRMWARE_DIR, filename)
-        url = item.get("url", "")
+        """Download firmware .bin over Wi-Fi if needed, then flash via esptool.
+
+        Cienki delegat — cala logika flasha jest od nowa w
+        brickmesh_flash.py (osobny proces na probe, automatyczny reset
+        w bootloader, retry, osobna weryfikacja).
+        """
+        from brickmesh_flash import run_flash
+
         self.flash_popup = {"title": item["name"], "status": "Preparing...", "pct": 0.0, "done": False}
 
-        if not os.path.exists(local_path):
-            if not url:
-                self.log(f"Missing local file and no URL: {filename}")
-                return
-            self.log(f"Downloading {filename}...")
-            urllib.request.urlretrieve(url, local_path)
-            self.log(f"Downloaded {filename}")
+        def _progress(pct, status):
+            if self.flash_popup is not None:
+                self.flash_popup["pct"] = pct
+                self.flash_popup["status"] = status
+            self.status_line = f"Flashing {item['name']}: {pct:.1f}%"
 
-        if local_path.endswith(".zip"):
-            self.log("Extracting XIAO S3 .bin from zip...")
-            extracted_bin = None
-            with zipfile.ZipFile(local_path, "r") as zf:
-                candidates = [
-                    n for n in zf.namelist()
-                    if os.path.basename(n).startswith("firmware-")
-                    and "seeed-xiao-s3" in n.lower()
-                    and n.endswith(".bin")
-                ]
-                factory = [n for n in candidates if "update" not in n.lower()]
-                pick = (factory or candidates or [None])[0]
-                if pick:
-                    out_name = os.path.basename(pick)
-                    extracted_bin = os.path.join(FIRMWARE_DIR, out_name)
-                    with zf.open(pick) as src, open(extracted_bin, "wb") as dst:
-                        dst.write(src.read())
-            if not extracted_bin:
-                self.log("No seeed-xiao-s3 .bin found in zip!")
-                return
-            local_path = extracted_bin
-            filename = os.path.basename(extracted_bin)
-
-        ports = detect_serial_ports()
-        if not ports:
-            self.log("Waiting for XIAO USB (Hold BOOT + RESET)...")
-            for _ in range(30):
-                time.sleep(0.5)
-                ports = detect_serial_ports()
-                if ports:
-                    break
-        if not ports:
-            self.log("XIAO not found! Hold BOOT + RESET and retry.")
-            return
-
-        port = ports[0]
-        offset = item.get("offset", "0x0")
-        self.log(f"Flashing {filename} to {port} @ {offset}...")
-        if port.startswith("usb:"):
-            import io
-            import re
-            import serial
-            import esptool
-            from usb_cdc_serial import UsbCdcSerial
-
-            class _ProgressCapture(io.TextIOBase):
-                def __init__(self, app_ref, orig):
-                    self.app_ref = app_ref
-                    self.orig = orig
-
-                def write(self, s):
-                    self.orig.write(s)
-                    self.orig.flush()
-                    if "Connecting..." in s or s == ".":
-                        if self.app_ref.flash_popup is not None:
-                            self.app_ref.flash_popup["status"] = "Connecting... Hold BOOT + RESET on XIAO!"
-                    elif "Erasing" in s:
-                        if self.app_ref.flash_popup is not None:
-                            self.app_ref.flash_popup["status"] = "Erasing flash (takes ~15s)..."
-                    m = re.search(r"(\d+\.\d+)%", s)
-                    if m:
-                        pct = float(m.group(1))
-                        self.app_ref.status_line = f"Flashing {filename}: {pct:.1f}%"
-                        if self.app_ref.flash_popup is not None:
-                            self.app_ref.flash_popup["pct"] = pct
-                            self.app_ref.flash_popup["status"] = f"Writing flash... {pct:.1f}%"
-                    return len(s)
-
-                def flush(self):
-                    self.orig.flush()
-
+        def _disconnect():
             # Odłącz radio PRZED flashem: połączenie MeshCore trzyma
             # interfejs USB, inaczej esptool dostaje
             # "USBError: [Errno 16] Resource busy" i flash pada na sync.
@@ -1082,90 +1014,13 @@ class BrickMeshApp:
                     self.log(f"Radio disconnect before flash: {exc}")
                 self.mc = None
                 time.sleep(1.0)
-            # esptool wołany jest z --before no-reset, więc sam nie
-            # wprowadza układu w tryb bootloadera — daj czas na ręczne
-            # BOOT + RESET, zanim zacznie się sync.
-            if self.flash_popup is not None:
-                self.flash_popup["status"] = "Hold BOOT + RESET on XIAO..."
-            self.log("Hold BOOT + RESET on XIAO, flashing in 6s...")
-            time.sleep(6.0)
 
-            orig_serial = serial.Serial
-            orig_for_url = serial.serial_for_url
-            orig_stdout = sys.stdout
-            serial.Serial = lambda *a, **kw: UsbCdcSerial()
-            serial.serial_for_url = lambda *a, **kw: UsbCdcSerial()
-            sys.stdout = _ProgressCapture(self, orig_stdout)
-            try:
-                flash_args = [
-                    "--chip",
-                    "esp32s3",
-                    "--port",
-                    port,
-                    "--baud",
-                    "115200",
-                    "--before",
-                    "no-reset",
-                    "write-flash",
-                ]
-                if "meshtastic" in item["name"].lower():
-                    flash_args.append("--erase-all")
-                flash_args.extend([offset, local_path])
-                esptool.main(flash_args)
-                self.log(f"Flash OK: {item['name']} (100%)")
-                if self.flash_popup is not None:
-                    self.flash_popup.update({"pct": 100.0, "status": "Flash OK! Press [A] to close.", "done": True})
-            except SystemExit as exc:
-                if exc.code == 0:
-                    self.log(f"Flash OK: {item['name']} (100%)")
-                    if self.flash_popup is not None:
-                        self.flash_popup.update({"pct": 100.0, "status": "Flash OK! Press [A] to close.", "done": True})
-                else:
-                    self.log("Flash failed! Hold BOOT + Reset and retry.")
-                    if self.flash_popup is not None:
-                        self.flash_popup.update({"status": "Flash failed! Press [A] to close.", "done": True})
-            except Exception as exc:
-                # esptool FatalError (np. zerwane USB przy weryfikacji MD5)
-                # NIE jest SystemExit — wczesniej wypadal jako traceback
-                # i zostawial popup zawieszony na "Writing flash...".
-                # Zapis do 100% + padla weryfikacja = firmware najpewniej
-                # jest juz na ukladzie (esptool weryfikuje PO zapisie).
-                pct = 0.0
-                if self.flash_popup is not None:
-                    pct = float(self.flash_popup.get("pct", 0.0) or 0.0)
-                if pct >= 99.9:
-                    self.log(f"Flash written 100%, verify failed ({exc}). Firmware is probably on the chip — check BLE scan / reconnect.")
-                    if self.flash_popup is not None:
-                        self.flash_popup.update({"pct": 100.0, "status": "Written 100%! Verify failed (USB noise). Check if radio boots.", "done": True})
-                else:
-                    self.log(f"Flash stopped at {pct:.1f}%: {exc}. Hold BOOT + RESET and retry.")
-                    if self.flash_popup is not None:
-                        self.flash_popup.update({"status": f"Flash failed at {pct:.1f}%! Press [A] to close.", "done": True})
-            finally:
-                sys.stdout = orig_stdout
-                serial.Serial = orig_serial
-                serial.serial_for_url = orig_for_url
-            return
+        outcome = run_flash(item, FIRMWARE_DIR, log=self.log,
+                            progress=_progress, disconnect=_disconnect)
+        self.log(outcome["log"])
+        if self.flash_popup is not None:
+            self.flash_popup.update({"pct": outcome["pct"], "status": outcome["message"], "done": True})
 
-        cmd = [
-            sys.executable,
-            "-m",
-            "esptool",
-            "--chip",
-            "esp32s3",
-            "--port",
-            port,
-            "--baud",
-            "115200",
-            "write_flash",
-            offset,
-            local_path,
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode == 0:
-            self.log(f"Flash OK: {item['name']}")
-        else:
-            self.log("Flash failed! Hold BOOT + Reset and retry.")
 
     def install_dependencies_wifi(self):
         """Download pure-Python wheel dependencies from PyPI into lib/ without pip."""
