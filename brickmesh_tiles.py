@@ -26,7 +26,6 @@ Nie ma tu importów pygame ani meshcore.
 """
 
 import os
-import sqlite3
 import urllib.request
 import zipfile
 
@@ -54,8 +53,16 @@ class TileCache:
 
     @staticmethod
     def open_sqlite(path):
-        """Open SQLite DB using stdlib sqlite3 or apsw from lib/."""
+        """Open SQLite DB using stdlib sqlite3 or apsw from lib/.
+
+        Import jest leniwy celowo: Python na cegle (Knulli) nie ma
+        modułu sqlite3 w stdlib — import na poziomie modułu wywalał
+        całą aplikację przy starcie (ModuleNotFoundError). Bez sqlite3
+        i bez apsw wołający dostaje ImportError i wyłącza .mbtiles,
+        a kafelki działają dalej z .zip/PNG.
+        """
         try:
+            import sqlite3
             return sqlite3.connect(path), True
         except ImportError:
             import apsw

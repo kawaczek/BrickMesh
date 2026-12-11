@@ -159,3 +159,32 @@ def test_store_without_mbtiles_falls_back_to_png():
         c.store_tile_bytes(2, 1, 1, b"PNGSTORE")
         with open(os.path.join(c.tiles_dir, "2_1_1.png"), "rb") as f:
             assert f.read() == b"PNGSTORE"
+
+
+def test_import_without_sqlite3_module():
+    """Regresja: Python na cegle nie ma sqlite3 w stdlib.
+
+    Sam import modułu NIE może się wywalić (wcześniej top-level
+    `import sqlite3` kładł całą aplikację przy starcie). Bez sqlite3
+    ani apsw open_sqlite() zgłasza ImportError, a init_mbtiles()
+    grzecznie wyłącza .mbtiles.
+    """
+    import subprocess
+    import sys
+    import textwrap
+
+    probe = textwrap.dedent("""
+        import sys, os, tempfile
+        sys.path.insert(0, os.getcwd())
+        sys.modules["sqlite3"] = None  # udaje brak modułu w stdlib
+        sys.modules["apsw"] = None
+        from brickmesh_tiles import TileCache
+        tmp = tempfile.mkdtemp()
+        c = TileCache(tmp, tmp + "/offline.mbtiles")
+        assert c.init_mbtiles() is False
+        assert c.mbtiles_ok is False
+        print("OK-no-sqlite3")
+    """)
+    r = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert "OK-no-sqlite3" in r.stdout
