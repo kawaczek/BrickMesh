@@ -154,6 +154,23 @@ from brickmesh_radio import (
     self_position_from_info,
 )
 
+# Krok 7 modularizacji: mapa i GPS w brickmesh_map.py.
+# Logika jest w module; w tym pliku zostają tylko cienkie delegaty
+# (stan aplikacji, pygame, TileCache, async / radio, logowanie, UI).
+from brickmesh_map import (
+    PYRAMID_ZOOMS,
+    can_push_coords,
+    center_tile,
+    grid_tiles,
+    latlon_to_px,
+    map_needs_reload,
+    map_origin_px,
+    pan_step_degrees,
+    parse_manual_location,
+    pyramid_tiles,
+    saved_pos_message,
+)
+
 try:
     import pygame
 except ImportError:
@@ -1293,71 +1310,67 @@ class BrickMeshApp:
             self._map_loading = False
 
     def _download_map_tile_impl(self, precache_zooms, cache_only, io, math):
-        """Inner map tile loader and zoom pyramid pre-cacher."""
+        """Inner map tile loader and zoom pyramid pre-cacher.
+
+        Krok 7 modularizacji: czysta matematyka kafelków
+        (siatka 3x3, początek siatki, piramida zoomów) jest
+        w brickmesh_map.py; tu zostaje renderowanie na pygame,
+        pobieranie przez TileCache, logi i time.sleep.
+        """
         net_ok = not cache_only
 
         def _render_current():
             nonlocal net_ok
             z = self.map_zoom
-            n = 2 ** z
-            xf = (self.map_lon + 180.0) / 360.0 * n
-            yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
-            cx_t, cy_t = int(xf), int(yf)
+            cx_t, cy_t = center_tile(self.map_lat, self.map_lon, z)
             grid = pygame.Surface((768, 768))
             grid.fill(BG_COLOR)
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    try:
-                        data, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy, cache_only=not net_ok)
-                        if data:
-                            tile_img = pygame.image.load(io.BytesIO(data))
-                            grid.blit(tile_img, ((dx + 1) * 256, (dy + 1) * 256))
-                        if fetched:
-                            time.sleep(0.05)
-                    except Exception:
-                        net_ok = False
-            self.map_origin_px = ((cx_t - 1) * 256, (cy_t - 1) * 256)
+            for _z, xt, yt in grid_tiles(self.map_lat, self.map_lon, z):
+                try:
+                    data, fetched = self._get_or_fetch_tile(z, xt, yt, cache_only=not net_ok)
+                    if data:
+                        tile_img = pygame.image.load(io.BytesIO(data))
+                        grid.blit(tile_img, ((xt - cx_t + 1) * 256, (yt - cy_t + 1) * 256))
+                    if fetched:
+                        time.sleep(0.05)
+                except Exception:
+                    net_ok = False
+            self.map_origin_px = map_origin_px(cx_t, cy_t)
             self.map_surf = grid
 
         _render_current()
         if not precache_zooms or not net_ok:
             return
 
-        pyramid = [
-            (8, 2), (9, 2), (10, 2), (11, 2),
-            (12, 2), (13, 2), (14, 2),
-            (15, 1), (16, 1), (17, 1), (18, 1), (19, 1),
-        ]
         added = 0
-        for z, rad in pyramid:
+        for z, rad in PYRAMID_ZOOMS:
             if not net_ok:
                 break
-            n = 2 ** z
-            xf = (self.map_lon + 180.0) / 360.0 * n
-            yf = (1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n
-            cx_t, cy_t = int(xf), int(yf)
             self.log(f"MBTiles pre-cache z={z} ({(rad * 2 + 1) ** 2} tiles)...")
-            for dx in range(-rad, rad + 1):
-                for dy in range(-rad, rad + 1):
-                    if not net_ok:
-                        break
-                    try:
-                        _, fetched = self._get_or_fetch_tile(z, cx_t + dx, cy_t + dy, cache_only=not net_ok)
-                        if fetched:
-                            added += 1
-                            time.sleep(0.06)
-                    except Exception:
-                        net_ok = False
+            for xt, yt in pyramid_tiles(self.map_lat, self.map_lon, z, rad):
+                if not net_ok:
+                    break
+                try:
+                    _, fetched = self._get_or_fetch_tile(z, xt, yt, cache_only=not net_ok)
+                    if fetched:
+                        added += 1
+                        time.sleep(0.06)
+                except Exception:
+                    net_ok = False
         _render_current()
         self.log(f"Map ready (+{added} new tiles, z=8..19, {len(self.node_coords)} nodes)")
 
     def set_manual_location(self, lat, lon):
-        """Save manually pointed map center as My Location (and update XIAO if connected)."""
-        self.self_lat = float(lat)
-        self.self_lon = float(lon)
+        """Save manually pointed map center as My Location (and update XIAO if connected).
+
+        Krok 7 modularizacji: konwersja współrzędnych, komunikat
+        logu i strażnik wysyłki do XIAO są w brickmesh_map.py;
+        tu zostaje zapis ustawień, log i wysłanie przez pętlę asyncio.
+        """
+        self.self_lat, self.self_lon = parse_manual_location(lat, lon)
         save_settings(self.protocol, self.preset_idx, self.lang, self.self_lat, self.self_lon)
-        self.log(f"Saved My Pos: {self.self_lat:.5f}, {self.self_lon:.5f}")
-        if self.mc is not None and hasattr(self.mc.commands, "set_coords"):
+        self.log(saved_pos_message(self.self_lat, self.self_lon))
+        if can_push_coords(self.mc):
             asyncio.run_coroutine_threadsafe(
                 self.mc.commands.set_coords(self.self_lat, self.self_lon), self._loop
             )
@@ -2148,17 +2161,15 @@ class BrickMeshApp:
             return
 
         if self.tab_idx == 3:  # Offline Map pan
-            step = 180.0 / (2 ** self.map_zoom)
+            step = pan_step_degrees(self.map_zoom)
             if dx != 0 or dy != 0:
                 self.map_lon += dx * step
                 self.map_lat -= dy * step
                 if self.map_surf is not None and not self._map_loading:
-                    import math
-                    n = 2 ** self.map_zoom
-                    cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
-                    cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
-                    ox, oy = self.map_origin_px
-                    if abs(cpx - ox - 384) > 200 or abs(cpy - oy - 384) > 200:
+                    # Krok 7 modularizacji: przeliczenie i warunek
+                    # przeładowania są w brickmesh_map.py.
+                    cpx, cpy = latlon_to_px(self.map_lat, self.map_lon, self.map_zoom)
+                    if map_needs_reload(cpx, cpy, self.map_origin_px):
                         self.run_in_thread(self.download_map_tile, False)
             return
         if self.tab_idx == 1:
@@ -2628,10 +2639,9 @@ class BrickMeshApp:
             mx, my = cx, y
             pygame.draw.rect(self.screen, BG_COLOR, (mx, my, mw, mh), border_radius=6)
             if self.map_surf is not None:
-                import math
-                n = 2 ** self.map_zoom
-                cpx = ((self.map_lon + 180.0) / 360.0 * n) * 256
-                cpy = ((1.0 - math.asinh(math.tan(math.radians(self.map_lat))) / math.pi) / 2.0 * n) * 256
+                # Krok 7 modularizacji: przeliczenia lat/lon na piksele
+                # są w brickmesh_map.py (latlon_to_px).
+                cpx, cpy = latlon_to_px(self.map_lat, self.map_lon, self.map_zoom)
                 ox, oy = self.map_origin_px
                 src_x = int(cpx - ox - mw // 2)
                 src_y = int(cpy - oy - mh // 2)
@@ -2639,15 +2649,13 @@ class BrickMeshApp:
                 self.screen.set_clip(pygame.Rect(mx, my, mw, mh))
                 self.screen.blit(self.map_surf, (mx - src_x, my - src_y))
                 if self.self_lat is not None and self.self_lon is not None:
-                    spx = ((self.self_lon + 180.0) / 360.0 * n) * 256
-                    spy = ((1.0 - math.asinh(math.tan(math.radians(self.self_lat))) / math.pi) / 2.0 * n) * 256
+                    spx, spy = latlon_to_px(self.self_lat, self.self_lon, self.map_zoom)
                     ysx = int(mx + (spx - cpx) + mw // 2)
                     ysy = int(my + (spy - cpy) + mh // 2)
                     pygame.draw.circle(self.screen, (77, 166, 255), (ysx, ysy), 7)
                     pygame.draw.circle(self.screen, TEXT_COLOR, (ysx, ysy), 7, 2)
                 for nm, (nlat, nlon) in self.node_coords.items():
-                    npx = ((nlon + 180.0) / 360.0 * n) * 256
-                    npy = ((1.0 - math.asinh(math.tan(math.radians(nlat))) / math.pi) / 2.0 * n) * 256
+                    npx, npy = latlon_to_px(nlat, nlon, self.map_zoom)
                     sx = int(mx + (npx - cpx) + mw // 2)
                     sy = int(my + (npy - cpy) + mh // 2)
                     pygame.draw.circle(self.screen, WARN_COLOR, (sx, sy), 6)
