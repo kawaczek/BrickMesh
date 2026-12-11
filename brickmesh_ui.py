@@ -5,8 +5,9 @@ i pracuja na jej stanie (app.screen, app.font_md, app.tab_idx, ...).
 Wywolania pygame, teksty, kolory i kolejnosc sa identyczne jak w
 oryginalnych metodach BrickMeshApp — bez poprawek logiki.
 
-Uwaga: CARD_BG w draw_qr_popup() nie jest nigdzie zdefiniowane — to latentny
-NameError z oryginalnego brickmesh.py (galaz QR popupa), zachowany verbatim.
+Uwaga: w draw_qr_popup() oryginał używał niezdefiniowanego CARD_BG
+(latentny NameError — otwarcie popupa QR wywalało draw()). Naprawione
+2026-12-11: CARD_BG -> PANEL_COLOR, jak we wszystkich innych popupach.
 """
 
 import asyncio
@@ -1385,7 +1386,7 @@ def draw_qr_popup(app, w, h, proto_col):
     box_h = qr_sz + 100
     bx = (w - box_w) // 2
     by = (h - box_h) // 2
-    pygame.draw.rect(app.screen, CARD_BG, (bx, by, box_w, box_h), border_radius=12)
+    pygame.draw.rect(app.screen, PANEL_COLOR, (bx, by, box_w, box_h), border_radius=12)
     pygame.draw.rect(app.screen, proto_col, (bx, by, box_w, box_h), 2, border_radius=12)
     title_s = app.font_md.render(f"My QR: {app.qr_popup['name']}", True, proto_col)
     app.screen.blit(title_s, (bx + (box_w - title_s.get_width()) // 2, by + 14))
