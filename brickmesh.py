@@ -424,6 +424,8 @@ class BrickMeshApp:
         self.osk_row = 0
         self.osk_col = 0
         self.draft_text = ""
+        # Podpowiedzi OSK: podświetlona podpowiedź (0..2).
+        self.sugg_idx = 0
         self.preset_popup = False
         self.status_popup = False
         self.trace_popup = None
@@ -1182,7 +1184,18 @@ class BrickMeshApp:
     # Gałąź testowa (beta) do pobrania z menu — np. krok 2 modularizacji.
     BETA_BRANCH = "muse/modularizacja-krok-2"
     # Moduły, które istnieją tylko na branchu beta (nie ma ich na main).
-    BETA_EXTRA_FILES = ["brickmesh_tiles.py", "brickmesh_qr.py", "brickmesh_battery.py"]
+    # UWAGA: lista podstawowa w update_from_github() to pliki z main —
+    # pliku beta-only NIE wolno tam dopisywać, bo aktualizacja ze
+    # stabilnej gałęzi padnie na 404. Wszystkie moduły modularizacji
+    # (ui, nodes, chat, ...) i brickmesh_suggest.py są beta-only.
+    BETA_EXTRA_FILES = [
+        "brickmesh_tiles.py", "brickmesh_qr.py", "brickmesh_battery.py",
+        "brickmesh_ui.py", "brickmesh_nodes.py", "brickmesh_chat.py",
+        "brickmesh_map.py", "brickmesh_radio.py", "brickmesh_contacts.py",
+        "brickmesh_settings.py", "brickmesh_firmware.py", "brickmesh_flash.py",
+        "brickmesh_esptool_run.py", "brickmesh_connection.py",
+        "brickmesh_suggest.py",
+    ]
 
     def update_from_github(self, branch="main"):
         """Download BrickMesh app files from github.com/kawaczek/BrickMesh/<branch>.
@@ -1190,7 +1203,7 @@ class BrickMeshApp:
         branch="main" = wersja stabilna, branch=BETA_BRANCH = beta testowa.
         """
         base = f"https://raw.githubusercontent.com/kawaczek/BrickMesh/{branch}"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "brickmesh_connection.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         if branch != "main":
             files = files + list(self.BETA_EXTRA_FILES)
         title = "Beta BrickMesh (GitHub)" if branch != "main" else "Update BrickMesh (GitHub)"

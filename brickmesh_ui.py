@@ -33,6 +33,7 @@ from brickmesh_meshcore_settings import (
     pending_contacts_list,
 )
 from brickmesh_rooms import room_post_precheck
+from brickmesh_suggest import apply_suggestion, suggest, word_frequencies
 from brickmesh_contacts import build_contact_dict, parse_contact_line
 from brickmesh_settings import save_settings
 from brickmesh_utils import get_role_description, haversine_km
@@ -84,6 +85,149 @@ def osk_rows(shift):
     return OSK_ROWS_UPPER if shift else OSK_ROWS_LOWER
 
 
+# --- Podpowiedzi OSK (offline) + monit o hasło do pokoju --------------
+# Podpowiedzi: Select (14) przełącza podświetlenie, Start (13)
+# wstawia podświetloną. L1/R1 w OSK są zajęte (Shift / Spacja),
+# więc nie mogą wybierać podpowiedzi.
+
+def osk_suggestions(app):
+    """Do 3 podpowiedzi dla aktualnie pisanego słowa (czyste).
+
+    Źródła: własne wiadomości (po częstości), nazwy kontaktów /
+    węzłów / pokoi, komendy po "/", wbudowana lista polskich słów
+    (brickmesh_suggest). W trybie room_pw / ble_pin brak podpowiedzi
+    (hasło i PIN to nie tekst do podpowiadania)."""
+    if getattr(app, "osk_mode", "msg") in ("room_pw", "ble_pin"):
+        return []
+    draft = getattr(app, "draft_text", "") or ""
+    freq = word_frequencies(getattr(app, "messages", None) or [])
+    contacts = []
+    for _e, (nm, _tid) in (getattr(app, "node_targets", None) or {}).items():
+        contacts.append(nm)
+    for nm in getattr(app, "nodes_list", None) or []:
+        if nm not in contacts:
+            contacts.append(nm)
+    return suggest(draft, freq=freq, contacts=contacts)
+
+
+def cycle_osk_suggestion(app):
+    """Select w OSK: przełącz podświetlenie podpowiedzi (czyste)."""
+    suggs = osk_suggestions(app)
+    if not suggs:
+        return 0
+    idx = (getattr(app, "sugg_idx", 0) + 1) % len(suggs)
+    app.sugg_idx = idx
+    return idx
+
+
+def apply_osk_suggestion(app):
+    """Start w OSK: wstaw podświetloną podpowiedź (czyste).
+
+    Zwraca True, gdy coś wstawiono. W czacie dokleja spację,
+    w pozostałych polach — bez spacji."""
+    suggs = osk_suggestions(app)
+    if not suggs:
+        return False
+    idx = getattr(app, "sugg_idx", 0) % len(suggs)
+    add_space = getattr(app, "osk_mode", "msg") == "msg"
+    app.draft_text = apply_suggestion(
+        getattr(app, "draft_text", "") or "", suggs[idx], add_space=add_space
+    )
+    app.sugg_idx = 0
+    return True
+
+
+def room_login_prompt_needed(app, tid):
+    """Czy wejście na ten cel wymaga monitu o hasło do pokoju?
+
+    Tylko pokoje (typ 3), w które nie jesteśmy zalogowani
+    (brak wpisu w room_logins). Kanał #Public i zwykłe DM —
+    nigdy. Brak room_logins / contact_types (np. atrapa w
+    testach) = brak monitu, zachowanie jak dotąd."""
+    types = getattr(app, "contact_types", None) or {}
+    if types.get(str(tid).lower(), 1) != 3:
+        return False
+    logins = getattr(app, "room_logins", None)
+    if logins is None:
+        return False
+    return not logins.is_logged_in(tid)
+
+
+def open_room_password_prompt(app, name, tid):
+    """Otwórz klawiaturę z hasłem do pokoju (monit o hasło).
+
+    Cel czatu jest już ustawiony, więc po udanym logowaniu
+    użytkownik od razu jest w pokoju. Zwraca False (cel
+    ustawiony, ale jeszcze nie do pisania bez logowania)."""
+    app.chat_target = (name, tid)
+    app.osk_mode = "room_pw"
+    app.draft_text = ""
+    app.osk_open = True
+    app.osk_row = 0
+    app.osk_col = 0
+    app.sugg_idx = 0
+    app.log(f"Pokój {name}: wpisz hasło, żeby się zalogować.")
+    return False
+
+
+def set_chat_target(app, name, tid):
+    """Ustaw cel czatu; pokój bez logowania otwiera monit o hasło.
+
+    Zwraca True, gdy cel jest gotowy do pisania, False, gdy
+    otwarto monit o hasło (cel i tak jest ustawiony, żeby po
+    logowaniu od razu być w pokoju)."""
+    if room_login_prompt_needed(app, tid):
+        return open_room_password_prompt(app, name, tid)
+    app.chat_target = (name, tid)
+    if name not in getattr(app, "chat_channels", []):
+        app.chat_channels.append(name)
+    app.unread_dm.pop(name, None)
+    app.tab_idx = 1
+    app.focus = "content"
+    app.selected_idx = 0
+    app.log(f"Target: {name}")
+    return True
+
+
+def switch_tab(app, step):
+    """L1/R1 poza czatem i OSK: poprzednia / następna zakładka (czyste)."""
+    app.tab_idx = (getattr(app, "tab_idx", 0) + step) % len(TABS)
+    app.selected_idx = 0
+    app.focus = "content"
+    app.show_home = False
+    return app.tab_idx
+
+
+def cycle_chat_window(app, step):
+    """L1/R1 (i X/Y) w czacie: poprzednie / następne okno (czyste).
+
+    Pokój bez logowania otwiera monit o hasło zamiast cichego
+    wejścia — tak jak przy wyborze z listy."""
+    channels = list(getattr(app, "chat_channels", None) or ["Status", "#Public"])
+    cur = "Status" if getattr(app, "status_view", False) else (
+        app.chat_target[0] if getattr(app, "chat_target", None) else "#Public"
+    )
+    if cur not in channels:
+        channels.append(cur)
+    nxt = channels[(channels.index(cur) + step) % len(channels)]
+    if nxt == "Status":
+        app.status_view = True
+        app.chat_target = None
+    elif nxt == "#Public":
+        app.status_view = False
+        app.chat_target = None
+    else:
+        app.status_view = False
+        for _e, (nm, tid) in (getattr(app, "node_targets", None) or {}).items():
+            if nm == nxt:
+                set_chat_target(app, nm, tid)
+                break
+        else:
+            app.chat_target = (nxt, nxt)
+    app.unread_dm.pop(nxt, None)
+    return nxt
+
+
 def nicklist_items(app):
     """Pozycje prawej nicklisty czatu: Status, #Public, wezly, @You (czyste)."""
     return ["Status", "#Public (Ch 0)"] + app.nodes_list + [f"@{app.xiao_status['name']} (You)"]
@@ -127,6 +271,8 @@ def ble_scan_window(devices, sel, max_rows=8):
 
 def chat_context_hint(app):
     """Podpowiedz klawiszy na dolnym pasku dla biezacej zakladki/fokusa (czyste)."""
+    if getattr(app, "osk_open", False):
+        return "[A] Litera  [L1] Shift  [R1] Spacja  [Select] Podpowiedź  [Start] Wstaw  [B] Usuń"
     if getattr(app, "show_home", False):
         return "[A] Open  [D-pad] Choose  [Sel+Start] Exit"
     if app.tab_idx == 1:
@@ -443,8 +589,10 @@ def handle_osk_action(app):
         return
     if key == "SPACE":
         app.draft_text += " "
+        app.sugg_idx = 0
     elif key == "DEL":
         app.draft_text = app.draft_text[:-1]
+        app.sugg_idx = 0
     elif key == "SEND":
         keep_open = False
         if app.osk_mode == "msg":
@@ -458,9 +606,16 @@ def handle_osk_action(app):
                 app.log(f"Node name set: {name_val}")
         elif app.osk_mode == "room_pw":
             if app.chat_target is not None:
+                # Klawiatura ZOSTAJE otwarta po wysłaniu hasła:
+                # logowanie jest asynchroniczne, więc przy złym
+                # haśle użytkownik widzi komunikat w czacie i może
+                # poprawić hasło bez ponownego otwierania klawiatury.
+                # Przy dobrym haśle zamyka ją sam przyciskiem CLOSE.
+                keep_open = True
                 app.run_in_thread(
                     app.login_room, app.chat_target[0], app.chat_target[1], app.draft_text.strip()
                 )
+                app.log("Logowanie do pokoju... (klawiatura zostaje otwarta)")
         elif app.osk_mode == "flood_scope":
             norm = normalize_flood_scope(app.draft_text)
             if norm is None:
@@ -542,6 +697,7 @@ def handle_osk_action(app):
         app.osk_open = False
     else:
         app.draft_text += key
+        app.sugg_idx = 0
 
 
 def handle_action(app):
@@ -555,13 +711,9 @@ def handle_action(app):
         act = cm["idx"] % 6
         nm, tid = cm["name"], cm["id"]
         if act == 0:  # Open Chat / DM
-            app.chat_target = (nm, tid)
-            if nm not in app.chat_channels:
-                app.chat_channels.append(nm)
-            app.unread_dm.pop(nm, None)
-            app.tab_idx = 1
-            app.focus = "content"
-            app.selected_idx = 0
+            # Pokój bez logowania: set_chat_target otwiera monit
+            # o hasło zamiast cichego wejścia do czatu.
+            set_chat_target(app, nm, tid)
             # Podpowiedź w czacie przy otwarciu (pkt 4, 9, 18):
             # pokój wymaga logowania, repeater/czujnik to nie czat,
             # a DM wymaga wzajemnego dodania do znajomych.
@@ -742,12 +894,8 @@ def handle_action(app):
             else:
                 app.status_view = False
                 entry = app.nodes_list[nsel - 2]
-                app.chat_target = app.node_targets.get(entry, (entry, entry))
-                nm = app.chat_target[0]
-                if nm not in app.chat_channels:
-                    app.chat_channels.append(nm)
-                app.unread_dm.pop(nm, None)
-                app.log(f"Target: {nm}")
+                nm, tid = app.node_targets.get(entry, (entry, entry))
+                set_chat_target(app, nm, tid)
             app.focus = "content"
             app.selected_idx = 0
             return
@@ -775,14 +923,8 @@ def handle_action(app):
             app.log("Target: Channel 0 (Public)")
         elif sel <= len(app.nodes_list):
             entry = app.nodes_list[sel - 1]
-            app.chat_target = app.node_targets.get(entry, (entry, entry))
-            nm = app.chat_target[0]
-            if nm not in app.chat_channels:
-                app.chat_channels.append(nm)
-            app.unread_dm.pop(nm, None)
-            app.tab_idx = 1
-            app.selected_idx = 0
-            app.log(f"DM target: {nm}")
+            nm, tid = app.node_targets.get(entry, (entry, entry))
+            set_chat_target(app, nm, tid)
         elif sel == len(app.nodes_list) + 1:
             app.run_in_thread(app.refresh_nodes)
         elif sel == len(app.nodes_list) + 2:
@@ -1091,6 +1233,15 @@ def handle_events(app):
                 elif not getattr(app, "show_home", False):
                     # B w dowolnej zakladce wraca na ekran glowny.
                     app.show_home = True
+            elif event.button == 8 and app.osk_open:  # L1 in OSK -> Shift
+                app.osk_shift = not app.osk_shift
+            elif event.button == 9 and app.osk_open:  # R1 in OSK -> Space
+                app.draft_text += " "
+                app.sugg_idx = 0
+            elif event.button == 14 and app.osk_open:  # Select in OSK -> next suggestion
+                cycle_osk_suggestion(app)
+            elif event.button == 13 and app.osk_open:  # Start in OSK -> insert suggestion
+                apply_osk_suggestion(app)
             elif event.button == 6 and app.osk_open:  # X in OSK -> Shift
                 app.osk_shift = not app.osk_shift
             elif event.button == 7 and app.osk_open:  # Y in OSK -> Space
@@ -1126,25 +1277,24 @@ def handle_events(app):
                     app.osk_row = 0
                     app.osk_col = 0
                     app.log(f"Edit '{nm}' (empty or DELETE to remove)")
+            elif event.button in (8, 9):  # L1/R1
+                # Czat: przełączanie okien; ekran główny: ruch po
+                # kafelkach; Węzły: R1 = strona w dół (+8); reszta:
+                # poprzednia / następna zakładka. L1 w Węzłach
+                # (Edycja kontaktu) łapie wcześniejsza gałąź.
+                step = -1 if event.button == 8 else 1
+                if app.tab_idx == 1:
+                    cycle_chat_window(app, step)
+                elif getattr(app, "show_home", False):
+                    app.home_idx = (app.home_idx + step) % len(HOME_TILES)
+                elif app.tab_idx == 2:
+                    total = len(app._nodes_items())
+                    app.selected_idx = max(0, min(total - 1, app.selected_idx + step * 8))
+                else:
+                    switch_tab(app, step)
             elif event.button in (6, 7) and app.tab_idx == 1:  # X/Y in Chat -> Cycle mIRC windows
                 step = 1 if event.button == 6 else -1
-                cur = "Status" if app.status_view else (app.chat_target[0] if app.chat_target else "#Public")
-                if cur not in app.chat_channels:
-                    app.chat_channels.append(cur)
-                nxt = app.chat_channels[(app.chat_channels.index(cur) + step) % len(app.chat_channels)]
-                if nxt == "Status":
-                    app.status_view = True
-                    app.chat_target = None
-                elif nxt == "#Public":
-                    app.status_view = False
-                    app.chat_target = None
-                else:
-                    app.status_view = False
-                    for _e, (nm, tid) in app.node_targets.items():
-                        if nm == nxt:
-                            app.chat_target = (nm, tid)
-                            break
-                app.unread_dm.pop(nxt, None)
+                cycle_chat_window(app, step)
             elif event.button == 6 and app.tab_idx == 2:  # X -> Refresh Nodes / w widoku oczekujących: odrzuć zaznaczonego
                 if app.pending_view:
                     _lst = pending_contacts_list(app.pending_contacts)
@@ -1206,7 +1356,11 @@ def draw_osk(app, w, h):
     # a PIN pokazywany jest gwiazdkami.
     is_pin = getattr(app, "osk_mode", "") == "ble_pin"
     top = 34 if is_pin else 0
-    ow, oh = w - 36, 336 + top
+    # Pasek podpowiedzi (3 pigułki) — tylko gdy są podpowiedzi;
+    # w trybach hasła/PIN-u osk_suggestions() zwraca [].
+    suggs = osk_suggestions(app)
+    sugg_h = 56 if suggs else 0
+    ow, oh = w - 36, 336 + top + sugg_h
     ox, oy = 18, h - oh - 72
     pygame.draw.rect(app.screen, PANEL_COLOR, (ox, oy, ow, oh), border_radius=12)
     pygame.draw.rect(app.screen, ACCENT_COLOR, (ox, oy, ow, oh), 2, border_radius=12)
@@ -1224,8 +1378,22 @@ def draw_osk(app, w, h):
     draft_surf = app.font_md.render(f"> {shown[-36:]}_", True, TEXT_COLOR)
     app.screen.blit(draft_surf, (ox + 24, oy + 22 + top))
 
+    # Pasek podpowiedzi: Select przełącza, Start wstawia.
+    if suggs:
+        sx = ox + 14
+        sy = oy + 68 + top
+        sel_sugg = getattr(app, "sugg_idx", 0) % len(suggs)
+        for i, s in enumerate(suggs):
+            surf = app.font_sm.render(s, True, BG_COLOR if i == sel_sugg else TEXT_COLOR)
+            pw = surf.get_width() + 24
+            bg = ACCENT_COLOR if i == sel_sugg else BG_COLOR
+            pygame.draw.rect(app.screen, bg, (sx, sy, pw, 44), border_radius=8)
+            pygame.draw.rect(app.screen, ACCENT_COLOR if i == sel_sugg else CARD_BORDER, (sx, sy, pw, 44), 2 if i == sel_sugg else 1, border_radius=8)
+            app.screen.blit(surf, (sx + 12, sy + 12))
+            sx += pw + 8
+
     rows = osk_rows(app.osk_shift)
-    y = oy + 68 + top
+    y = oy + 68 + top + sugg_h
     for r_idx, row in enumerate(rows):
         x = ox + 16
         is_action_row = r_idx == len(rows) - 1
@@ -1652,12 +1820,17 @@ def draw_tab_about(app, y, cx, proto_col):
         ("  [Menu] Open Tabs   [A] Confirm / Open   [B] Back / Cancel", TEXT_COLOR),
         ("  [Sel+Start] Exit   [Y] Contact Menu / Zoom Out   [X] Cycle Win / Zoom In", TEXT_COLOR),
         ("  [Select] Traceroute on highlighted node   [Start on Map] Set My Pos", TEXT_COLOR),
+        ("  [L1/R1] Poprz./nast. zakladka (w Czacie: okna czatu)", TEXT_COLOR),
+        ("  [L1] w Wezlach: Edycja kontaktu   [R1] w Wezlach: strona w dol", TEXT_COLOR),
+        ("  Klawiatura: [L1] Shift  [R1] Spacja  [Select] podpowiedz", TEXT_COLOR),
+        ("  [Start] wstaw podpowiedz  (podpowiedzi offline, z Twoich wiadomosci)", TEXT_COLOR),
         ("", TEXT_COLOR),
         ("mIRC Chat & Contacts:", proto_col),
         ("  #Room (Room Server) | -Repeater | User | @You | Status window", TEXT_COLOR),
         ("  Commands: /advert  /ping  /trace  /login <pw>  /clear", TEXT_COLOR),
         ("  DM: wysylka czeka na ACK (brak ACK = nie doszlo).", TEXT_COLOR),
         ("  Pokoj: najpierw /login <haslo>. Kanal: bez potwierdzenia.", TEXT_COLOR),
+        ("  Wejscie na pokoj bez logowania otwiera monit o haslo.", TEXT_COLOR),
         ("  Oczekujacy: Nodes -> Pending Contacts ([A] akceptuj).", TEXT_COLOR),
         ("  Region i hash sciezki: Radio (flood scope / path hash).", TEXT_COLOR),
         ("", TEXT_COLOR),
