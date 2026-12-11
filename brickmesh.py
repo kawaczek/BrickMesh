@@ -138,6 +138,22 @@ from brickmesh_nodes import (
     trim_rssi_history,
 )
 
+# Krok 6 modularizacji: radio i połączenia w brickmesh_radio.py.
+# Logika jest w module; w tym pliku zostają tylko cienkie delegaty
+# (stan aplikacji, async / radio, logowanie, UI).
+from brickmesh_radio import (
+    ble_display_name,
+    build_relogin_list,
+    build_xiao_status,
+    check_flood_scope,
+    check_radio_connected,
+    format_ble_devices,
+    next_manual_add_value,
+    parse_raw_self_info_packet,
+    resolve_self_info,
+    self_position_from_info,
+)
+
 try:
     import pygame
 except ImportError:
@@ -453,17 +469,11 @@ class BrickMeshApp:
             from meshcore import EventType
 
             def _on_self_info(event):
-                inf = getattr(event, "payload", None) or mc.self_info or {}
-                if isinstance(inf, dict) and inf:
-                    self.xiao_status = {
-                        "name": str(inf.get("name", "Unnamed")),
-                        "freq": f"{inf.get('radio_freq', '--')} MHz",
-                        "bw": str(inf.get("radio_bw", "--")),
-                        "sf": str(inf.get("radio_sf", "--")),
-                        "cr": str(inf.get("radio_cr", "--")),
-                        "tx": f"{inf.get('tx_power', '--')} dBm",
-                        "key": str(inf.get("public_key", "--"))[:16] + "...",
-                    }
+                # Krok 6 modularizacji: słownik statusu w brickmesh_radio.py.
+                inf = resolve_self_info(event, mc.self_info)
+                st = build_xiao_status(inf)
+                if st is not None:
+                    self.xiao_status = st
 
             try:
                 mc.subscribe(EventType.SELF_INFO, _on_self_info)
@@ -475,22 +485,10 @@ class BrickMeshApp:
 
                 def _raw(direction, payload):
                     self.log(f"{direction} ({len(payload)}B): {payload[:18].hex()}")
-                    if direction == "RX" and len(payload) >= 58 and payload[0] == 0x05:
-                        import struct
-                        tx = payload[2]
-                        freq = struct.unpack_from("<I", payload, 48)[0] / 1000.0
-                        bw = struct.unpack_from("<I", payload, 52)[0] / 1000.0
-                        sf, cr = payload[56], payload[57]
-                        nm = payload[58:].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-                        self.xiao_status = {
-                            "name": nm or "Unnamed",
-                            "freq": f"{freq:.3f} MHz",
-                            "bw": f"{bw}",
-                            "sf": f"{sf}",
-                            "cr": f"{cr}",
-                            "tx": f"{tx} dBm",
-                            "key": payload[4:12].hex() + "...",
-                        }
+                    # Krok 6 modularizacji: parsowanie ramki w brickmesh_radio.py.
+                    st = parse_raw_self_info_packet(direction, payload)
+                    if st is not None:
+                        self.xiao_status = st
 
                 mc = MeshCore(UsbMeshCoreConnection(raw_cb=_raw))
                 await mc.connect()
@@ -503,21 +501,16 @@ class BrickMeshApp:
                 mc = await MeshCore.create_serial(port)
                 res = None
             self.mc = mc
-            info = (getattr(res, "payload", None) if res else None) or mc.self_info or {}
+            # Krok 6 modularizacji: status i pozycja z SELF_INFO
+            # w brickmesh_radio.py.
+            info = resolve_self_info(res, mc.self_info)
             if isinstance(info, dict) and "radio_freq" in info:
-                self.xiao_status = {
-                    "name": str(info.get("name", "Unnamed")),
-                    "freq": f"{info.get('radio_freq', '--')} MHz",
-                    "bw": str(info.get("radio_bw", "--")),
-                    "sf": str(info.get("radio_sf", "--")),
-                    "cr": str(info.get("radio_cr", "--")),
-                    "tx": f"{info.get('tx_power', '--')} dBm",
-                    "key": str(info.get("public_key", "--"))[:16] + "...",
-                }
-                slat = info.get("adv_lat", 0.0)
-                slon = info.get("adv_lon", 0.0)
-                if self.self_lat is None and slat and slon and abs(float(slat)) > 0.01:
-                    self.self_lat, self.self_lon = float(slat), float(slon)
+                st = build_xiao_status(info)
+                if st is not None:
+                    self.xiao_status = st
+                pos = self_position_from_info(info)
+                if pos is not None and self.self_lat is None:
+                    self.self_lat, self.self_lon = pos
             name = info.get("name", "MeshCore") if isinstance(info, dict) else "MeshCore"
             self.status_line = f"MeshCore USB: {name} ({port})"
             self.log(f"Connected to {name} ({port})")
@@ -663,13 +656,9 @@ class BrickMeshApp:
             # Ponowne logowanie do pokoi z zapisanymi hasłami (pkt 8):
             # radio nie pamięta haseł, sesja jest per połączenie.
             try:
+                # Krok 6 modularizacji: lista logowań w brickmesh_radio.py.
                 _saved = dict(self.room_passwords.passwords)
-                _to_login = []
-                for _pk, _pw in _saved.items():
-                    for _ent, (_n, _t) in self.node_targets.items():
-                        if isinstance(_t, str) and _t.lower() == _pk.lower():
-                            _to_login.append((_n, _pk, _pw))
-                            break
+                _to_login = build_relogin_list(_saved, self.node_targets)
                 if _to_login:
                     # Osobny wątek (nie run_in_thread — jego strażnik
                     # busy pozwoliłby tylko na jedno logowanie).
@@ -697,10 +686,8 @@ class BrickMeshApp:
         async def _scan():
             self.log("Scanning BLE devices (5s)...")
             devices = await BleakScanner.discover(timeout=5.0)
-            self.ble_devices = [
-                (d.name or "Unknown", d.address)
-                for d in devices
-            ]
+            # Krok 6 modularizacji: mapowanie wyników w brickmesh_radio.py.
+            self.ble_devices = format_ble_devices(devices)
             if self.ble_devices:
                 self.log(f"Found {len(self.ble_devices)} BLE device(s). Select & press A.")
             else:
@@ -723,7 +710,8 @@ class BrickMeshApp:
         async def _ble_conn():
             mc = await MeshCore.create_ble(addr, pin=self.ble_pin)
             self.mc = mc
-            n = mc.self_info.get("name", name) if mc.self_info else name
+            # Krok 6 modularizacji: nazwa z self_info w brickmesh_radio.py.
+            n = ble_display_name(mc.self_info, name)
             self.messages.append(f"[BLE] Connected: {n} ({addr})")
             self.log(f"Connected BLE: {n}")
             await self._refresh_nodes_async()
@@ -1537,13 +1525,12 @@ class BrickMeshApp:
 
     def _apply_flood_scope_thread(self):
         """Zastosuj zapisany region w radiu (sesja + domyślny)."""
-        if self.mc is None:
-            self.log("Connect to XIAO first.")
+        # Krok 6 modularizacji: strażniki w brickmesh_radio.py.
+        msg = check_flood_scope(self.mc, self.flood_scope)
+        if msg is not None:
+            self.log(msg)
             return
         scope = self.flood_scope or ""
-        if not scope:
-            self.log("Brak regionu — nic do ustawienia (puste pole).")
-            return
         try:
             asyncio.run_coroutine_threadsafe(
                 self.mc.commands.set_flood_scope(scope), self._loop
@@ -1557,8 +1544,10 @@ class BrickMeshApp:
 
     def _apply_path_hash_mode_thread(self):
         """Zastosuj tryb hash ścieżki w radiu (0/1/2)."""
-        if self.mc is None:
-            self.log("Connect to XIAO first.")
+        # Krok 6 modularizacji: strażnik w brickmesh_radio.py.
+        msg = check_radio_connected(self.mc)
+        if msg is not None:
+            self.log(msg)
             return
         mode = self.path_hash_mode
         try:
@@ -1574,10 +1563,12 @@ class BrickMeshApp:
 
     def _toggle_manual_add_thread(self):
         """Przełącz manual_add_contacts w radiu (oczekujący on/off)."""
-        if self.mc is None:
-            self.log("Connect to XIAO first.")
+        # Krok 6 modularizacji: strażnik i przełącznik w brickmesh_radio.py.
+        msg = check_radio_connected(self.mc)
+        if msg is not None:
+            self.log(msg)
             return
-        new_val = not bool(self.manual_add_contacts) if self.manual_add_contacts is not None else True
+        new_val = next_manual_add_value(self.manual_add_contacts)
         try:
             asyncio.run_coroutine_threadsafe(
                 self.mc.commands.set_manual_add_contacts(new_val), self._loop
