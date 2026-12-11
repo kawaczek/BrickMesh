@@ -225,6 +225,32 @@ def test_format_ble_scan_flags_meshcore_and_sorts_by_rssi():
     assert res[2] == ("Unknown", "AA:BB:CC:DD:EE:03", -70, True)
 
 
+def test_format_ble_scan_flags_meshcore_by_uart_service_and_name():
+    # Swiezy firmware companion BLE: nazwa "MeshCore-..." + usluga
+    # Nordic UART, bez 0xFEF3 w reklamie. Sama nazwa albo sama usluga
+    # UART to za malo — dopiero razem znacza "radio MeshCore".
+    uart = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    found = {
+        "1C:DB:D4:5C:48:45": (
+            SimpleNamespace(name="MeshCore-7383DEDA", address="1C:DB:D4:5C:48:45"),
+            _adv([uart], -48),
+        ),
+        "AA:BB:CC:DD:EE:09": (
+            SimpleNamespace(name="MeshCore-falszywy", address="AA:BB:CC:DD:EE:09"),
+            _adv([], -50),
+        ),
+        "AA:BB:CC:DD:EE:08": (
+            SimpleNamespace(name="JakisUART", address="AA:BB:CC:DD:EE:08"),
+            _adv([uart], -55),
+        ),
+    }
+    res = format_ble_scan(found)
+    by_addr = {r[1]: r for r in res}
+    assert by_addr["1C:DB:D4:5C:48:45"][3] is True
+    assert by_addr["AA:BB:CC:DD:EE:09"][3] is False
+    assert by_addr["AA:BB:CC:DD:EE:08"][3] is False
+
+
 def test_format_ble_scan_empty_and_no_adv():
     assert format_ble_scan({}) == []
     devs = [SimpleNamespace(name="X", address="AA:BB")]

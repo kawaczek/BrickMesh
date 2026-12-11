@@ -162,6 +162,11 @@ def build_relogin_list(saved_passwords, node_targets):
 # tylko prawdziwe radia MeshCore.
 MESHCORE_BLE_SERVICE_UUID = "0000fef3-0000-1000-8000-00805f9b34fb"
 MESHCORE_BLE_SERVICE_UUID_16 = "fef3"
+# Usługa Nordic UART (6e400001) to transport, ktorym MeshCore BLE
+# naprawde przesyla dane. Świeży firmware companion BLE (po erase)
+# rozgłasza własnie ja (i nazwe "MeshCore-..."), a 0xFEF3 nie zawsze
+# widac w reklamie — wiec sama 0xFEF3 nie wystarcza do wykrycia radia.
+MESHCORE_BLE_UART_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 
 
 def _is_meshcore_uuid(uuid):
@@ -199,6 +204,14 @@ def format_ble_scan(found):
             uuids = list(getattr(adv, "service_uuids", []) or [])
             rssi = getattr(adv, "rssi", None)
         is_mc = any(_is_meshcore_uuid(u) for u in uuids)
+        if not is_mc:
+            # Radio companion BLE: nazwa "MeshCore-..." + usluga Nordic
+            # UART. Sama nazwa to za malo (kazdy moze sie tak nazwac),
+            # sama usluga UART tez (uzywa jej sporo gadzetow) — dopiero
+            # razem znacza "to radio MeshCore".
+            uuids_l = [str(u).lower() for u in uuids]
+            if name.lower().startswith("meshcore") and MESHCORE_BLE_UART_SERVICE_UUID in uuids_l:
+                is_mc = True
         out.append((name, addr, rssi, is_mc))
     out.sort(key=lambda t: (t[2] is None, -(t[2] or 0)))
     return out

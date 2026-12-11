@@ -709,7 +709,20 @@ class BrickMeshApp:
         self.ble_scan_idx = 0
         self.ble_scan_done = False
         self.ble_devices = []
-        self.run_in_thread(self.scan_ble_devices)
+        # Skan BLE nie uzywa USB ani flagi busy — odpala wlasny watek,
+        # a nie run_in_thread(). Inaczej skan odpalony w trakcie
+        # laczenia USB po starcie (zajmuje busy nawet 25 s) byl po
+        # cichu odrzucany ("Busy with another operation..."), a okienko
+        # i tak sie otwieralo i wisialo na "Scanning..." z pusta lista.
+        def _scan_wrapper():
+            try:
+                self.scan_ble_devices()
+            except Exception as exc:
+                traceback.print_exc()
+                self.log(f"Error: {exc}")
+                self.ble_scan_done = True
+
+        threading.Thread(target=_scan_wrapper, daemon=True).start()
 
     def scan_ble_devices(self):
         """Skanuj BLE na zywo (12 s): urzadzenia trafiaja na liste w miare
