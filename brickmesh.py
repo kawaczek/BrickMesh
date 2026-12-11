@@ -1013,6 +1013,24 @@ class BrickMeshApp:
                 def flush(self):
                     self.orig.flush()
 
+            # Odłącz radio PRZED flashem: połączenie MeshCore trzyma
+            # interfejs USB, inaczej esptool dostaje
+            # "USBError: [Errno 16] Resource busy" i flash pada na sync.
+            if self.mc is not None:
+                try:
+                    asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=5)
+                except Exception as exc:
+                    self.log(f"Radio disconnect before flash: {exc}")
+                self.mc = None
+                time.sleep(1.0)
+            # esptool wołany jest z --before no-reset, więc sam nie
+            # wprowadza układu w tryb bootloadera — daj czas na ręczne
+            # BOOT + RESET, zanim zacznie się sync.
+            if self.flash_popup is not None:
+                self.flash_popup["status"] = "Hold BOOT + RESET on XIAO..."
+            self.log("Hold BOOT + RESET on XIAO, flashing in 6s...")
+            time.sleep(6.0)
+
             orig_serial = serial.Serial
             orig_for_url = serial.serial_for_url
             orig_stdout = sys.stdout
