@@ -126,6 +126,18 @@ from brickmesh_chat import (
     you_line,
 )
 
+# Krok 5 modularizacji: węzły i radar w brickmesh_nodes.py.
+# Logika jest w module; w tym pliku zostają tylko cienkie delegaty
+# (async / radio, stan aplikacji, logowanie, UI).
+from brickmesh_nodes import (
+    build_meshcore_node_rows,
+    build_meshtastic_node_rows,
+    format_stats_line,
+    nodes_items,
+    traceroute_popup_lines,
+    trim_rssi_history,
+)
+
 try:
     import pygame
 except ImportError:
@@ -1205,36 +1217,14 @@ class BrickMeshApp:
                 if isinstance(payload, dict) and "reason" not in payload:
                     contacts = payload
             if isinstance(contacts, dict) and contacts:
-                rows = []
-                for k, v in contacts.items():
-                    if isinstance(v, dict):
-                        nm = v.get("adv_name", k[:8])
-                        ctype_i = int(v.get("type", 1) or 1)
-                        dname = self._format_node_name(nm, ctype_i)
-                        ts = v.get("last_advert") or v.get("lastmod") or 0
-                        seen = self._format_last_seen(ts)
-                        plen = v.get("out_path_len", -1)
-                        hop_s = f" {plen}h" if isinstance(plen, int) and 0 <= plen < 64 else ""
-                        entry = f"{dname} ({k[:6]}){hop_s} - {seen}"
-                        rows.append((0 if ctype_i == 3 else (1 if ctype_i == 2 else 2), -ts, entry, dname, k))
-                rows.sort(key=lambda r: (r[0], r[1], r[2].lower()))
+                # Krok 5 modularizacji: budowa wierszy w brickmesh_nodes.py;
+                # tu zostaje tylko async i stan aplikacji.
+                rows, self.contact_types, self.contact_paths = build_meshcore_node_rows(
+                    contacts, self._format_node_name, self._format_last_seen
+                )
                 self.nodes_list = [r[2] for r in rows]
                 for _, _, entry, dname, k in rows:
                     self.node_targets[entry] = (dname, k)
-                # Typ i trasa per klucz publiczny (pkt 13, 18): potrzebne
-                # do ostrzeżeń przed DM-em i do wyboru timeoutu ACK.
-                self.contact_types = {}
-                self.contact_paths = {}
-                for k, v in contacts.items():
-                    if isinstance(v, dict):
-                        try:
-                            self.contact_types[str(k).lower()] = int(v.get("type", 1) or 1)
-                        except Exception:
-                            self.contact_types[str(k).lower()] = 1
-                        try:
-                            self.contact_paths[str(k).lower()] = int(v.get("out_path_len", -1))
-                        except Exception:
-                            self.contact_paths[str(k).lower()] = -1
             self.log(f"Nodes loaded: {len(self.nodes_list)}")
         except Exception as exc:
             self.log(f"Nodes fetch error: {exc}")
@@ -1250,16 +1240,9 @@ class BrickMeshApp:
 
     def _load_meshtastic_nodes(self):
         """Populate nodes_list and node_targets from Meshtastic nodeDB."""
+        # Krok 5 modularizacji: budowa wierszy w brickmesh_nodes.py.
         if self.mt is not None and getattr(self.mt, "nodes", None):
-            rows = []
-            for nid, n in self.mt.nodes.items():
-                nm = n.get("user", {}).get("longName", str(nid))
-                short = n.get("user", {}).get("shortName", "?")
-                ts = n.get("lastHeard") or 0
-                seen = self._format_last_seen(ts)
-                entry = f"{nm} ({short}) - {seen}"
-                rows.append((ts, entry, nm, nid))
-            rows.sort(key=lambda r: r[0], reverse=True)
+            rows = build_meshtastic_node_rows(self.mt.nodes, self._format_last_seen)
             self.nodes_list = [r[1] for r in rows]
             for _, entry, nm, nid in rows:
                 self.node_targets[entry] = (nm, nid)
@@ -1405,28 +1388,9 @@ class BrickMeshApp:
                 self.log(f"Traceroute timeout: {target_name}")
                 return
             pl = res.payload
-            def _fmt_path(hex_p, hlen):
-                if not hex_p:
-                    return "Direct (0 hops)"
-                step = max(2, int(hlen or 1) * 2)
-                hops = [hex_p[i : i + step] for i in range(0, len(hex_p), step)]
-                names = []
-                for h in hops:
-                    found = h
-                    for _e, (nm, tid) in self.node_targets.items():
-                        if isinstance(tid, str) and tid.lower().startswith(h.lower()):
-                            found = f"{nm}({h})"
-                            break
-                    names.append(found)
-                return " -> ".join(names)
-
-            out_s = _fmt_path(pl.get("out_path", ""), pl.get("out_path_hash_len", 1))
-            in_s = _fmt_path(pl.get("in_path", ""), pl.get("in_path_hash_len", 1))
-            self.trace_popup = [
-                f"Traceroute: {target_name}",
-                f"OUT ({pl.get('out_path_len', 0)}h): {out_s}",
-                f"IN  ({pl.get('in_path_len', 0)}h): {in_s}",
-            ]
+            # Krok 5 modularizacji: formatowanie ścieżek i linii popupu
+            # w brickmesh_nodes.py; tu zostaje tylko async i stan.
+            self.trace_popup, out_s = traceroute_popup_lines(target_name, pl, self.node_targets)
             self.rssi_history.append(f"Trace {target_name}: {out_s}")
             self.log(f"Trace OK: {out_s}")
 
@@ -1631,19 +1595,9 @@ class BrickMeshApp:
 
         Używana i w draw(), i w handle_action(), żeby indeksy się
         zgadzały (wcześniej handle_action liczył total inaczej niż
-        draw i ostatnie pozycje stopki były nieosiągalne)."""
-        return (
-            ["Channel 0: Public"]
-            + list(self.nodes_list)
-            + [
-                "Refresh Nodes",
-                "Import Contacts (contacts_import.txt)",
-                "Add Contact (OSK)",
-                "Export My Contact (my_contact.txt)",
-                "Show My QR Code",
-                f"Pending Contacts ({len(self.pending_contacts)})",
-            ]
-        )
+        draw i ostatnie pozycje stopki były nieosiągalne).
+        Krok 5 modularizacji: lista jest budowana w brickmesh_nodes.py."""
+        return nodes_items(self.nodes_list, len(self.pending_contacts))
 
     def export_my_contact(self):
         """Export local XIAO name and public key to my_contact.txt."""
@@ -1688,12 +1642,14 @@ class BrickMeshApp:
             try:
                 st = await self.mc.commands.get_stats_packets()
                 sp = getattr(st, "payload", {})
-                if isinstance(sp, dict) and sp:
-                    self.rssi_history.append(f"Stats: RX={sp.get('recv', '?')} TX={sp.get('sent', '?')}")
+                # Krok 5 modularizacji: linia statystyk i przycinanie
+                # historii w brickmesh_nodes.py.
+                stats_line = format_stats_line(sp)
+                if stats_line is not None:
+                    self.rssi_history.append(stats_line)
             except Exception:
                 pass
-            if len(self.rssi_history) > 10:
-                self.rssi_history = self.rssi_history[-10:]
+            self.rssi_history = trim_rssi_history(self.rssi_history)
             self.log("Flood Advert + stats done.")
 
         asyncio.run_coroutine_threadsafe(_ping(), self._loop).result(timeout=15)
