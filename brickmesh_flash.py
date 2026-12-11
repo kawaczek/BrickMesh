@@ -187,6 +187,36 @@ def wait_for_xiao(timeout_s=15.0, poll_fn=None, sleep_fn=None):
         sleep_fn(0.5)
 
 
+def wait_for_reenumeration(timeout_s=30.0, poll_fn=None, sleep_fn=None):
+    """Czekaj na reczne BOOT + RESET: urzadzenie ma ZNIKAC (reset) i
+    POJAWIC sie znowu (tryb bootloadera). Zwraca port albo None.
+
+    Samo czekanie na pojawienie sie nie wystarczy — urzadzenie jest
+    na USB caly czas, wiec bez tego flash startowalby od razu, zanim
+    uzytkownik zdazylby nacisnac przyciski.
+    """
+    poll_fn = poll_fn or detect_xiao_port
+    sleep_fn = sleep_fn or time.sleep
+    deadline = time.time() + timeout_s
+    if poll_fn():
+        # Urzadzenie jest — czekaj, az zniknie (uzytkownik nacisnal RESET).
+        disappeared = False
+        while time.time() < deadline:
+            if not poll_fn():
+                disappeared = True
+                break
+            sleep_fn(0.2)
+        if not disappeared:
+            return None
+    while time.time() < deadline:
+        port = poll_fn()
+        if port:
+            sleep_fn(0.5)  # daj USB chwile na ustabilizowanie sie
+            return port
+        sleep_fn(0.5)
+    return None
+
+
 # --- Uruchomienie esptool w osobnym procesie -------------------------------
 
 
@@ -242,7 +272,7 @@ def run_esptool_process(args, on_line, timeout_s=ATTEMPT_TIMEOUT_S):
 
 
 def run_flash(item, firmware_dir, log, progress, disconnect,
-              python_exe=None, _run_esptool=None, _wait_for_xiao=None):
+              python_exe=None, _run_esptool=None, _wait_for_button=None):
     """Przeprowadz flash od poczatku do konca.
 
     log(msg) — linia do logu; progress(pct, status) — stan popupa;
@@ -250,7 +280,7 @@ def run_flash(item, firmware_dir, log, progress, disconnect,
     Zwraca {"status": ..., "pct": ..., "message": ..., "log": ...}.
     """
     _run_esptool = _run_esptool or run_esptool_process
-    _wait_for_xiao = _wait_for_xiao or wait_for_xiao
+    _wait_for_button = _wait_for_button or wait_for_reenumeration
     name = item["name"]
     offset = item.get("offset", "0x0")
     erase_all = "meshtastic" in name.lower()
@@ -289,12 +319,14 @@ def run_flash(item, firmware_dir, log, progress, disconnect,
                 last_kind, last_msg = "no_device", "XIAO not found! Hold BOOT + RESET and retry."
                 continue
         else:
-            # Proby 2-3: reczne BOOT + RESET; czekamy na urzadzenie,
-            # zamiast sztywnych 6 s.
+            # Proby 2-3: reczne BOOT + RESET; czekamy na ZNIKNIECIE
+            # i ponowne pojawienie sie urzadzenia (to znaczy, ze
+            # uzytkownik naprawde nacisnal przyciski) — zamiast
+            # startowac od razu, bo urzadzenie i tak jest na USB.
             before = "no-reset"
             progress(0.0, "Hold BOOT + RESET on XIAO...")
             log("Hold BOOT + RESET on XIAO, waiting for device...")
-            port = _wait_for_xiao(timeout_s=15.0)
+            port = _wait_for_button(timeout_s=30.0)
             if not port:
                 log("XIAO not found! Hold BOOT + RESET and retry.")
                 last_kind, last_msg = "no_device", "XIAO not found! Hold BOOT + RESET and retry."

@@ -19,6 +19,7 @@ from brickmesh_flash import (
     extract_meshtastic_bin,
     parse_esptool_progress,
     run_flash,
+    wait_for_reenumeration,
     wait_for_xiao,
 )
 
@@ -171,7 +172,7 @@ def test_run_flash_retries_after_mid_write_failure_then_ok():
             ])
             out = run_flash(_item(), d, log=log, progress=lambda p, s: None,
                             disconnect=lambda: None, _run_esptool=fake,
-                            _wait_for_xiao=lambda timeout_s=15.0: "usb:303a:1001")
+                            _wait_for_button=lambda timeout_s=30.0: "usb:303a:1001")
             assert out["status"] == "ok"
             assert fake.calls["n"] == 2
     finally:
@@ -193,7 +194,7 @@ def test_run_flash_verify_failed_then_verify_ok():
             ])
             out = run_flash(_item(), d, log=log, progress=lambda p, s: None,
                             disconnect=lambda: None, _run_esptool=fake,
-                            _wait_for_xiao=lambda timeout_s=15.0: "usb:303a:1001")
+                            _wait_for_button=lambda timeout_s=30.0: "usb:303a:1001")
             assert out["status"] == "ok"
             assert fake.calls["n"] == 2
     finally:
@@ -215,7 +216,7 @@ def test_run_flash_verify_failed_and_unconfirmed():
             ])
             out = run_flash(_item(), d, log=log, progress=lambda p, s: None,
                             disconnect=lambda: None, _run_esptool=fake,
-                            _wait_for_xiao=lambda timeout_s=15.0: "usb:303a:1001")
+                            _wait_for_button=lambda timeout_s=30.0: "usb:303a:1001")
             assert out["status"] == "verify_failed"
             assert out["pct"] == 100.0
     finally:
@@ -237,7 +238,7 @@ def test_run_flash_gives_up_after_three_attempts():
             ])
             out = run_flash(_item(), d, log=log, progress=lambda p, s: None,
                             disconnect=lambda: None, _run_esptool=fake,
-                            _wait_for_xiao=lambda timeout_s=15.0: "usb:303a:1001")
+                            _wait_for_button=lambda timeout_s=30.0: "usb:303a:1001")
             assert out["status"] == "sync_timeout"
             assert fake.calls["n"] == 3
     finally:
@@ -250,3 +251,28 @@ def test_run_flash_missing_file_no_url():
         out = run_flash(_item(), d, log=log, progress=lambda p, s: None,
                         disconnect=lambda: None)
         assert out["status"] == "failed"
+
+
+# --- wait_for_reenumeration -------------------------------------------------
+
+def test_wait_for_reenumeration_disappear_then_reappear():
+    # Urzadzenie jest, znika (RESET), pojawia sie znowu.
+    seq = ["usb:303a:1001", "usb:303a:1001", None, None, "usb:303a:1001"]
+    it = iter(seq)
+    assert wait_for_reenumeration(timeout_s=5.0, poll_fn=lambda: next(it, "usb:303a:1001"),
+                                  sleep_fn=lambda s: None) == "usb:303a:1001"
+
+
+def test_wait_for_reenumeration_absent_then_appears():
+    seq = [None, None, "usb:303a:1001"]
+    it = iter(seq)
+    assert wait_for_reenumeration(timeout_s=5.0, poll_fn=lambda: next(it, None),
+                                  sleep_fn=lambda s: None) == "usb:303a:1001"
+
+
+def test_wait_for_reenumeration_never_pressed_timeout():
+    # Urzadzenie jest caly czas — uzytkownik nie nacisnal przyciskow.
+    assert wait_for_reenumeration(timeout_s=0.0, poll_fn=lambda: "usb:303a:1001",
+                                  sleep_fn=lambda s: None) is None
+    assert wait_for_reenumeration(timeout_s=0.0, poll_fn=lambda: None,
+                                  sleep_fn=lambda s: None) is None
