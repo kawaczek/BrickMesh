@@ -131,6 +131,7 @@ def test_settings_tiles_app_only():
     tiles = settings_tiles(_app())
     assert _labels(tiles) == [
         "Language", "Font Size", "Node Name", "Manual Add",
+        "Wygaszacz", "Wygasz ekran",
         "Install Dependencies", "Update BrickMesh", "Pobierz betę",
         "O aplikacji",
     ]
@@ -143,6 +144,7 @@ def test_settings_tiles_app_only():
     tiles = settings_tiles(_app(protocol="Meshtastic"))
     assert _labels(tiles) == [
         "Language", "Font Size",
+        "Wygaszacz", "Wygasz ekran",
         "Install Dependencies", "Update BrickMesh", "Pobierz betę",
         "O aplikacji",
     ]
@@ -303,14 +305,14 @@ def test_handle_action_nodes_traceroute_and_pending():
 
 
 def test_handle_action_settings_about_subscreen():
-    app = _fake_app(tab_idx=6, selected_idx=7)
+    app = _fake_app(tab_idx=6, selected_idx=9)
     handle_action(app)
     assert app.about_view is True
     # [A] na pod-ekranie wraca do Ustawien.
     handle_action(app)
     assert app.about_view is False
 
-    app = _fake_app(tab_idx=6, selected_idx=5, protocol="Meshtastic")
+    app = _fake_app(tab_idx=6, selected_idx=7, protocol="Meshtastic")
     handle_action(app)
     assert app.about_view is True
 

@@ -141,10 +141,16 @@ def test_chat_context_hint_map():
 
 
 def test_chat_context_hint_other_tabs():
-    for tab in (0, 4, 5, 6, 7):
+    for tab in (0, 4, 5, 7):
         assert chat_context_hint(_app(tab_idx=tab)) == (
             "[A] OK  [B] Back  [Menu] Home  [Sel+Start] Exit"
         )
+
+
+def test_chat_context_hint_settings_mentions_screensaver():
+    assert chat_context_hint(_app(tab_idx=6)) == (
+        "[A] OK  [B] Back  [Wygaszacz: Ustawienia]"
+    )
 
 
 # --- Ekran glowny (home): siatka kafelkow -------------------------------
@@ -360,12 +366,14 @@ def test_settings_tiles_meshcore_app_only():
     from brickmesh_ui import settings_tiles
 
     tiles = settings_tiles(_settings_app())
-    assert len(tiles) == 8
+    assert len(tiles) == 10
     # Tylko aplikacja: jezyk, czcionka, nazwa wezla, manual add,
-    # zaleznosci, aktualizacje i na dole "O aplikacji". Radio
-    # i wybor trybu polaczenia sa w osobnych zakladkach.
+    # wygaszacz (czas + wygasz teraz), zaleznosci, aktualizacje
+    # i na dole "O aplikacji". Radio i wybor trybu polaczenia
+    # sa w osobnych zakladkach.
     assert [t["label"] for t in tiles] == [
         "Language", "Font Size", "Node Name", "Manual Add",
+        "Wygaszacz", "Wygasz ekran",
         "Install Dependencies", "Update BrickMesh", "Pobierz betę",
         "O aplikacji",
     ]
@@ -399,9 +407,10 @@ def test_settings_tiles_meshtastic_app_only():
     from brickmesh_ui import settings_tiles
 
     tiles = settings_tiles(_settings_app(protocol="Meshtastic"))
-    assert len(tiles) == 6
+    assert len(tiles) == 8
     assert [t["label"] for t in tiles] == [
         "Language", "Font Size",
+        "Wygaszacz", "Wygasz ekran",
         "Install Dependencies", "Update BrickMesh", "Pobierz betę",
         "O aplikacji",
     ]

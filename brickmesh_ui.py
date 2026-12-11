@@ -38,6 +38,10 @@ from brickmesh_signal import chart_bars, signal_label, signal_stats
 from brickmesh_suggest import apply_suggestion, suggest, word_frequencies
 from brickmesh_contacts import build_contact_dict, parse_contact_line
 from brickmesh_settings import save_settings
+from brickmesh_screensaver import (
+    next_screensaver_timeout,
+    screensaver_timeout_label,
+)
 from brickmesh_utils import get_role_description, haversine_km
 
 try:
@@ -192,8 +196,77 @@ def set_chat_target(app, name, tid):
 
 
 def switch_tab(app, step):
-    """L1/R1 poza czatem i OSK: poprzednia / następna zakładka (czyste)."""
+    """L1/R1 poza czatem i OSK: poprzednia / następna zakładka (czyste).
+
+    Przełączenie resetuje zaznaczenie kafelka i wychodzi z ekranu
+    głównego; zwraca nowy tab_idx."""
     app.tab_idx = (getattr(app, "tab_idx", 0) + step) % len(TABS)
+    app.selected_idx = 0
+    app.show_home = False
+    return app.tab_idx
+
+
+# --- Wygaszacz ekranu ---------------------------------------------------
+# Czarny ekran + gaszenie podświetlenia przez sysfs; pętla główna,
+# radio i odbiór wiadomości działają dalej. Nowa wiadomość nie
+# budzi ekranu — rośnie tylko licznik nieprzeczytanych.
+
+def screensaver_state(app):
+    """Stan wygaszacza aplikacji albo None (atrapa bez stanu)."""
+    return getattr(app, "screensaver", None)
+
+
+def screensaver_wake(app):
+    """Obudź ekran, gdy wygaszacz jest aktywny. Zwraca True, gdy budził."""
+    st = screensaver_state(app)
+    if st is None or not st.active:
+        return False
+    st.exit()
+    app.log("Wygaszacz: ekran włączony.")
+    return True
+
+
+def screensaver_tick(app):
+    """Wywołane raz na klatkę z pętli run(): wygasz po timeout bezczynności.
+
+    Nic nie wstrzymuje — tylko ustawia stan aktywny (draw() rysuje
+    wtedy czarny ekran) i gasi podświetlenie. Gdy sysfs nie jest
+    dostępny, loguje, że działa sam czarny ekran."""
+    st = screensaver_state(app)
+    if st is None:
+        return False
+    if st.should_enter():
+        st.enter()
+        if st.backlight_off:
+            app.log("Wygaszacz: ekran ciemny, podświetlenie wyłączone (radio działa).")
+        else:
+            app.log("Wygaszacz: ekran ciemny (podświetlenie: brak dostępu do sysfs, radio działa).")
+        return True
+    return False
+
+
+def screensaver_cycle_timeout(app):
+    """Kafelek Ustawień: przełącz czas wygaszacza (30 s / 1 / 2 / 5 / 10 min / nigdy)."""
+    st = screensaver_state(app)
+    cur = getattr(app, "screensaver_timeout", 60)
+    nxt = next_screensaver_timeout(cur)
+    app.screensaver_timeout = nxt
+    if st is not None:
+        st.timeout = nxt
+        st.note_activity()
+    save_settings(app.protocol, app.preset_idx, app.lang, screensaver_timeout=nxt)
+    app.log(f"Wygaszacz: {screensaver_timeout_label(nxt)}")
+    return nxt
+
+
+def screensaver_enter_now(app):
+    """Kafelek Ustawień: wygaś ekran od razu (ręcznie)."""
+    st = screensaver_state(app)
+    if st is None:
+        return False
+    st.enter()
+    app.log("Wygaszacz: ekran ciemny (radio działa).")
+    return True
     app.selected_idx = 0
     app.focus = "content"
     app.show_home = False
@@ -283,6 +356,8 @@ def chat_context_hint(app):
         return "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
     elif app.tab_idx == 3:
         return "[A] Cache  [X/Y] Zoom  [Start] Set Pos  [B] Back"
+    elif app.tab_idx == 6:
+        return "[A] OK  [B] Back  [Wygaszacz: Ustawienia]"
     return "[A] OK  [B] Back  [Menu] Home  [Sel+Start] Exit"
 
 
@@ -485,11 +560,12 @@ def radio_tiles(app):
 def settings_tiles(app):
     """Kafelki zakladki Ustawienia — tylko aplikacja.
 
-    MeshCore (8): jezyk, czcionka, nazwa wezla, manual add,
-    zaleznosci, aktualizacje i na dole "O aplikacji" (pod-ekran
-    about_view). Meshtastic (6): bez nazwy wezla i manual add
-    (to funkcje MeshCore). Radio i wybor trybu polaczenia sa
-    w osobnych zakladkach (Radio 4, Urzadzenie 0).
+    MeshCore (10): jezyk, czcionka, nazwa wezla, manual add,
+    wygaszacz (czas + wygasz teraz), zaleznosci, aktualizacje
+    i na dole "O aplikacji" (pod-ekran about_view). Meshtastic (8):
+    bez nazwy wezla i manual add (to funkcje MeshCore). Radio
+    i wybor trybu polaczenia sa w osobnych zakladkach (Radio 4,
+    Urzadzenie 0).
     """
     proto = getattr(app, "protocol", "MeshCore")
     lang = getattr(app, "lang", "EN")
@@ -498,6 +574,10 @@ def settings_tiles(app):
         {"icon": "globe", "label": "Language", "status": lang},
         {"icon": "font", "label": "Font Size", "status": f"{font_pt}pt"},
     ]
+    screensaver = [
+        {"icon": "moon", "label": "Wygaszacz", "status": screensaver_timeout_label(getattr(app, "screensaver_timeout", 60))},
+        {"icon": "moon", "label": "Wygasz ekran", "status": "teraz"},
+    ]
     updates = [
         {"icon": "download", "label": "Install Dependencies", "status": "Wi-Fi · lib/"},
         {"icon": "download", "label": "Update BrickMesh", "status": "GitHub · main"},
@@ -505,14 +585,14 @@ def settings_tiles(app):
         {"icon": "info", "label": "O aplikacji", "status": ""},
     ]
     if proto == "Meshtastic":
-        return base_app + updates
+        return base_app + screensaver + updates
     mac = getattr(app, "manual_add_contacts", None)
     mac_s = "ON" if mac is True else "OFF" if mac is False else "?"
     xiao_name = str((getattr(app, "xiao_status", None) or {}).get("name", "--"))
     return base_app + [
         {"icon": "font", "label": "Node Name", "status": xiao_name},
         {"icon": "plus", "label": "Manual Add", "status": f"Contacts: {mac_s}"},
-    ] + updates
+    ] + screensaver + updates
 
 
 def connection_pill(app):
@@ -1046,10 +1126,10 @@ def handle_action(app):
             item = app.catalog[sel - 1]
             app.run_in_thread(app.download_and_flash, item)
     elif app.tab_idx == 6:  # Ustawienia — tylko aplikacja.
-        # Kolejnosc jak w settings_tiles(): MeshCore 0-7,
-        # Meshtastic 0-5; ostatni kafelek to "O aplikacji".
+        # Kolejnosc jak w settings_tiles(): MeshCore 0-9,
+        # Meshtastic 0-7; ostatni kafelek to "O aplikacji".
         if app.protocol == "Meshtastic":
-            sel = app.selected_idx % 6
+            sel = app.selected_idx % 8
             if sel == 0:
                 app.lang = "PL" if app.lang == "EN" else "EN"
                 save_settings(app.protocol, app.preset_idx, app.lang)
@@ -1057,16 +1137,20 @@ def handle_action(app):
             elif sel == 1:
                 app.cycle_font_size(2)
             elif sel == 2:
-                app.run_in_thread(app.install_dependencies_wifi)
+                screensaver_cycle_timeout(app)
             elif sel == 3:
-                app.run_in_thread(app.update_from_github)
+                screensaver_enter_now(app)
             elif sel == 4:
+                app.run_in_thread(app.install_dependencies_wifi)
+            elif sel == 5:
+                app.run_in_thread(app.update_from_github)
+            elif sel == 6:
                 # Pobierz betę (branch testowy) z GitHuba.
                 app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
-            elif sel == 5:
+            elif sel == 7:
                 app.about_view = True
         else:
-            sel = app.selected_idx % 8
+            sel = app.selected_idx % 10
             if sel == 0:
                 app.lang = "PL" if app.lang == "EN" else "EN"
                 save_settings(app.protocol, app.preset_idx, app.lang)
@@ -1081,13 +1165,17 @@ def handle_action(app):
                 # Manual Add Contacts on/off (oczekujący).
                 app.run_in_thread(app._toggle_manual_add_thread)
             elif sel == 4:
-                app.run_in_thread(app.install_dependencies_wifi)
+                screensaver_cycle_timeout(app)
             elif sel == 5:
-                app.run_in_thread(app.update_from_github)
+                screensaver_enter_now(app)
             elif sel == 6:
+                app.run_in_thread(app.install_dependencies_wifi)
+            elif sel == 7:
+                app.run_in_thread(app.update_from_github)
+            elif sel == 8:
                 # Pobierz betę (branch testowy) z GitHuba.
                 app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
-            elif sel == 7:
+            elif sel == 9:
                 # "O aplikacji" — pod-ekran, nie osobna zakladka.
                 app.about_view = True
 
@@ -1179,7 +1267,23 @@ def handle_events(app):
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             app.running = False
-        elif event.type == pygame.KEYDOWN:
+        elif event.type in (pygame.KEYDOWN, pygame.JOYHATMOTION, pygame.JOYBUTTONDOWN):
+            # Wygaszacz: dowolny przycisk / D-pad budzi ekran i jest
+            # "zjedzony" (nie wywołuje akcji) — przywraca podświetlenie
+            # do poprzedniej wartości. QUIT działa też przy wygaszonym.
+            if screensaver_wake(app):
+                continue
+            _handle_input_event(app, event)
+            st = screensaver_state(app)
+            if st is not None:
+                st.note_activity()
+        # (inne typy zdarzeń: ignorowane)
+
+
+def _handle_input_event(app, event):
+    """Klawiatura / D-pad / przyciski — dawna treść handle_events()."""
+    if True:
+        if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_ESCAPE, pygame.K_q):
                 if app.osk_open:
                     app.osk_open = False
@@ -1868,6 +1972,8 @@ def draw_tab_about(app, y, cx, proto_col):
         ("  Region i hash sciezki: Radio (flood scope / path hash).", TEXT_COLOR),
         ("  Radar na zywo: Wezly (odleglosc, namiar, typ) + Mapa.", TEXT_COLOR),
         ("  Wykres SNR: Radio (dolny obszar, ostatnie 50 pomiarow).", TEXT_COLOR),
+        ("  Wygaszacz: Ustawienia (30 s / 1 / 2 / 5 / 10 min / nigdy,", TEXT_COLOR),
+        ("  domyslnie 1 min; dowolny przycisk budzi, radio dziala).", TEXT_COLOR),
         ("", TEXT_COLOR),
         ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
         ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
@@ -2174,6 +2280,9 @@ def draw_tile_icon(app, kind, cx, cy, color):
         for i, dy in enumerate((-14, 0, 14)):
             pygame.draw.circle(s, color, (cx - 18, cy + dy), 3)
             pygame.draw.line(s, color, (cx - 10, cy + dy), (cx + 20, cy + dy), 3)
+    elif kind == "moon":  # księżyc (wygaszacz): półksiężyc z 2 kół
+        pygame.draw.circle(s, color, (cx, cy), 24)
+        pygame.draw.circle(s, BG_COLOR, (cx + 12, cy - 8), 20)
     elif kind == "info":  # "i" w kole (jak about)
         pygame.draw.circle(s, color, (cx, cy), 26, 3)
         t = app.font_md.render("i", True, color)
@@ -2243,6 +2352,13 @@ def draw_home(app, w, h, proto_col):
 def draw(app):
     """Render the current tab and status bar."""
     w, h = app.screen.get_size()
+    # Wygaszacz: tylko czarny ekran, bez UI, bez status baru.
+    # Pętla, radio i odbiór wiadomości działają dalej.
+    st = screensaver_state(app)
+    if st is not None and st.active:
+        app.screen.fill((0, 0, 0))
+        pygame.display.flip()
+        return
     app.screen.fill(BG_COLOR)
 
     # Full-Width Layout (Main Menu is on [Menu] button; Chat has right-side Contacts!)

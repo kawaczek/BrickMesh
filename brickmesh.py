@@ -152,6 +152,14 @@ from brickmesh_nodes import (
 # Radar na żywo + wykres SNR: czysta historia sygnału w brickmesh_signal.py.
 from brickmesh_signal import record_signal
 
+# Wygaszacz ekranu: czarny ekran + gaszenie podświetlenia przez sysfs,
+# pętla i radio działają dalej (brickmesh_screensaver.py).
+from brickmesh_screensaver import (
+    BacklightController,
+    ScreensaverState,
+    normalize_screensaver_timeout,
+)
+
 # Krok 6 modularizacji: radio i połączenia w brickmesh_radio.py.
 # Logika jest w module; w tym pliku zostają tylko cienkie delegaty
 # (stan aplikacji, async / radio, logowanie, UI).
@@ -211,6 +219,7 @@ from brickmesh_ui import (
     handle_events,
     handle_nav,
     handle_osk_action,
+    screensaver_tick,
 )
 
 try:
@@ -411,6 +420,17 @@ class BrickMeshApp:
         # nawet jak kabel jest podpiety — inaczej USB przejmuja radio
         # i BLE nie ma szans sie polaczyc.
         self.connection_mode = normalize_connection_mode(_st.get("connection_mode", "usb"))
+        # Wygaszacz ekranu: czas bezczynności z settings.json
+        # (30 s / 1 / 2 / 5 / 10 min / nigdy=0, domyślnie 1 min).
+        # Stan trzyma last_activity; pętla run() wygasza ekran,
+        # gdy minie timeout — radio i odbiór działają dalej.
+        self.screensaver_timeout = normalize_screensaver_timeout(
+            _st.get("screensaver_timeout", 60)
+        )
+        self.screensaver = ScreensaverState(
+            timeout=self.screensaver_timeout,
+            backlight=BacklightController(),
+        )
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         if should_auto_connect_usb(self.connection_mode, self.serial_ports):
@@ -1207,6 +1227,7 @@ class BrickMeshApp:
         "brickmesh_esptool_run.py", "brickmesh_connection.py",
         "brickmesh_suggest.py",
         "brickmesh_radar.py", "brickmesh_signal.py",
+        "brickmesh_screensaver.py",
     ]
 
     def update_from_github(self, branch="main"):
@@ -1780,6 +1801,10 @@ class BrickMeshApp:
         nodes_poll_ticks = 0
         while self.running:
             self.handle_events()
+            # Wygaszacz: po timeout bezczynności czarny ekran +
+            # gaszenie podświetlenia; pętla, USB/BLE i odświeżanie
+            # węzłów działają dalej bez zmian.
+            screensaver_tick(self)
             usb_poll_ticks += 1
             nodes_poll_ticks += 1
             if usb_poll_ticks >= 45:  # ~1.5s at 30 FPS
@@ -1812,6 +1837,11 @@ class BrickMeshApp:
                 asyncio.run_coroutine_threadsafe(self.mc.disconnect(), self._loop).result(timeout=2)
             except Exception:
                 pass
+        # Wygaszacz: przy wyjściu z aplikacji przywróć podświetlenie.
+        try:
+            self.screensaver.exit()
+        except Exception:
+            pass
         pygame.quit()
 
 

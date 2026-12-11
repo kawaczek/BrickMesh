@@ -25,6 +25,10 @@ from brickmesh_connection import (
     DEFAULT_CONNECTION_MODE,
     normalize_connection_mode,
 )
+from brickmesh_screensaver import (
+    DEFAULT_SCREENSAVER_TIMEOUT,
+    normalize_screensaver_timeout,
+)
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
@@ -64,7 +68,7 @@ def load_settings(path=None):
         return json.load(f)
 
 
-def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None, flood_scope=None, path_hash_mode=None, connection_mode=None, path=None):
+def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None, flood_scope=None, path_hash_mode=None, connection_mode=None, screensaver_timeout=None, path=None):
     """Persist app settings to settings.json (preserving manual location & font size if omitted)."""
     cur = load_settings(path)
     data = {
@@ -84,6 +88,15 @@ def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None,
             normalize_connection_mode(cur.get("connection_mode", DEFAULT_CONNECTION_MODE))
             if connection_mode is None
             else normalize_connection_mode(connection_mode)
+        ),
+        # Wygaszacz ekranu (sekundy bezczynnosci; 0 = wyl) —
+        # zachowywany, gdy wolajacy go nie poda.
+        "screensaver_timeout": (
+            normalize_screensaver_timeout(
+                cur.get("screensaver_timeout", DEFAULT_SCREENSAVER_TIMEOUT)
+            )
+            if screensaver_timeout is None
+            else normalize_screensaver_timeout(screensaver_timeout)
         ),
     }
     path = SETTINGS_PATH if path is None else path

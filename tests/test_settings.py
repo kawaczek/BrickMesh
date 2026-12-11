@@ -68,6 +68,7 @@ def test_save_then_load_roundtrip():
             "flood_scope": "#gorzow",
             "path_hash_mode": 1,
             "connection_mode": "ble",
+            "screensaver_timeout": 60,
         }
 
 
