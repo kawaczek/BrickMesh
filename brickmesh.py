@@ -149,6 +149,9 @@ from brickmesh_nodes import (
     trim_rssi_history,
 )
 
+# Radar na żywo + wykres SNR: czysta historia sygnału w brickmesh_signal.py.
+from brickmesh_signal import record_signal
+
 # Krok 6 modularizacji: radio i połączenia w brickmesh_radio.py.
 # Logika jest w module; w tym pliku zostają tylko cienkie delegaty
 # (stan aplikacji, async / radio, logowanie, UI).
@@ -387,6 +390,10 @@ class BrickMeshApp:
         self.tiles = TileCache(self.tiles_dir, self.mbtiles_path, log=self.log)
         self._init_mbtiles()
         self.rssi_history = []
+        # Historia SNR do wykresu w zakładce Radio (brickmesh_signal.py):
+        # lista dictów {ts, snr, source}, max 50 pomiarów, tylko
+        # prawdziwe pomiary z odebranych wiadomości (payload SNR).
+        self.signal_history = []
         self.last_advert_ts = None
         self.last_rx_ts = None
         self.last_rx_snr = None
@@ -621,6 +628,10 @@ class BrickMeshApp:
                 parsed = parse_rx_event(p, str(event), _resolve_sender)
                 if parsed["snr"] is not None:
                     self.last_rx_snr = parsed["snr"]
+                    # Wykres SNR: tylko prawdziwy pomiar z tej wiadomości.
+                    self.signal_history = record_signal(
+                        self.signal_history, parsed["snr"], source="rx"
+                    )
                 # Dedup (pkt 16): ta sama wiadomość może przyjść przez
                 # MESSAGES_WAITING i przez push, a flood ma duplikaty.
                 if self.msg_dedup.is_duplicate(parsed["prefix"], parsed["timestamp"], parsed["text"]):
@@ -1195,6 +1206,7 @@ class BrickMeshApp:
         "brickmesh_settings.py", "brickmesh_firmware.py", "brickmesh_flash.py",
         "brickmesh_esptool_run.py", "brickmesh_connection.py",
         "brickmesh_suggest.py",
+        "brickmesh_radar.py", "brickmesh_signal.py",
     ]
 
     def update_from_github(self, branch="main"):

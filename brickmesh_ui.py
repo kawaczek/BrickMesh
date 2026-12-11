@@ -32,7 +32,9 @@ from brickmesh_meshcore_settings import (
     pending_contact_label,
     pending_contacts_list,
 )
+from brickmesh_radar import bearing_deg, compass_point, radar_entries
 from brickmesh_rooms import room_post_precheck
+from brickmesh_signal import chart_bars, signal_label, signal_stats
 from brickmesh_suggest import apply_suggestion, suggest, word_frequencies
 from brickmesh_contacts import build_contact_dict, parse_contact_line
 from brickmesh_settings import save_settings
@@ -1616,34 +1618,47 @@ def draw_tab_nodes(app, w, content_w, y, cx, proto_col):
     pygame.draw.circle(app.screen, CARD_BORDER, (rx, ry), rr // 2, 1)
     app.screen.blit(app.font_sm.render("N", True, MUTED_COLOR), (rx - 5, ry - rr - 18))
     pygame.draw.circle(app.screen, (77, 166, 255), (rx, ry), 5)
-    import math
+    # Radar na żywo (brickmesh_radar.py): wpisy posortowane po
+    # odległości, z namiarami i kierunkiem kompasu. Bez własnej
+    # pozycji — centrum mapy (domyślnie Gorzów 52.731, 15.228).
     clat = app.self_lat if app.self_lat is not None else app.map_lat
     clon = app.self_lon if app.self_lon is not None else app.map_lon
-    dists = {
-        nm: haversine_km(clat, clon, nlat, nlon)
-        for nm, (nlat, nlon) in app.node_coords.items()
-    }
-    max_km = max([1.0] + [d * 1.15 for d in dists.values()])
-    sel_info = f"R={max_km:.1f}km ({len(dists)} GPS)"
-    for nm, (nlat, nlon) in app.node_coords.items():
-        d_km = dists[nm]
-        dlon = math.radians(nlon - clon)
-        la1, la2 = math.radians(clat), math.radians(nlat)
-        yb = math.sin(dlon) * math.cos(la2)
-        xb = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dlon)
-        brg = math.atan2(yb, xb)
-        rpx = min(rr - 8, (d_km / max_km) * (rr - 8))
+    entries = radar_entries(
+        clat, clon, getattr(app, "node_coords", None) or {},
+        getattr(app, "contact_types", None) or {},
+    )
+    max_km = max([1.0] + [e["dist_km"] * 1.15 for e in entries])
+    sel_info = f"R={max_km:.1f}km ({len(entries)} GPS)"
+    for e in entries:
+        brg = math.radians(e["bearing_deg"])
+        rpx = min(rr - 8, (e["dist_km"] / max_km) * (rr - 8))
         nx = int(rx + rpx * math.sin(brg))
         ny = int(ry - rpx * math.cos(brg))
-        is_cur = nm == sel_nm
+        is_cur = e["name"] == sel_nm
         if is_cur:
             pygame.draw.line(app.screen, proto_col, (rx, ry), (nx, ny), 2)
             pygame.draw.circle(app.screen, proto_col, (nx, ny), 6)
-            deg = int((math.degrees(brg) + 360) % 360)
-            sel_info = f"{d_km:.1f}km {deg}°"
+            deg = int(e["bearing_deg"])
+            sel_info = f"{e['dist_km']:.1f}km {deg}°{e['compass']}"
         else:
             pygame.draw.circle(app.screen, WARN_COLOR, (nx, ny), 4)
     app.screen.blit(app.font_sm.render(sel_info, True, TEXT_COLOR), (rx - rr, ry + rr + 8))
+    # Lista radaru pod kołem: 5 najbliższych węzłów z odległością,
+    # namiarami i typem (user / repeater / room / sensor).
+    radar_y = ry + rr + 30
+    if not entries:
+        app.screen.blit(
+            app.font_sm.render("Brak węzłów z GPS", True, MUTED_COLOR),
+            (rx - rr, radar_y),
+        )
+    for e in entries[:5]:
+        line = (
+            f"{e['name'][:12]} {e['dist_km']:.1f}km "
+            f"{int(e['bearing_deg'])}°{e['compass']} {e['type_label'][:4]}"
+        )
+        col = proto_col if e["name"] == sel_nm else TEXT_COLOR
+        app.screen.blit(app.font_sm.render(line, True, col), (rx - rr, radar_y))
+        radar_y += 20
     max_rows = 10
     start = max(0, min(sel - max_rows + 1, len(items) - max_rows))
     list_w = content_w - 180
@@ -1711,6 +1726,9 @@ def draw_tab_map(app, content_w, y, cx, h, proto_col):
             pygame.draw.circle(app.screen, WARN_COLOR, (sx, sy), 6)
             pygame.draw.circle(app.screen, BG_COLOR, (sx, sy), 6, 2)
             d_txt = f" {haversine_km(app.self_lat, app.self_lon, nlat, nlon):.1f}km" if (app.self_lat is not None and app.self_lon is not None) else ""
+            if app.self_lat is not None and app.self_lon is not None:
+                _brg = bearing_deg(app.self_lat, app.self_lon, nlat, nlon)
+                d_txt += f" {int(_brg)}°{compass_point(_brg)}"
             lbl = app.font_sm.render(f"{nm[:12]}{d_txt}", True, TEXT_COLOR)
             pygame.draw.rect(app.screen, BG_COLOR, (sx + 8, sy - 10, lbl.get_width() + 6, 20), border_radius=4)
             app.screen.blit(lbl, (sx + 11, sy - 9))
@@ -1725,10 +1743,12 @@ def draw_tab_map(app, content_w, y, cx, h, proto_col):
 
 
 def draw_tab_radio(app, content_w, y, cx, proto_col):
-    """Zakladka 4: Radio — siatka kafelkow + ostatnie pomiary RSSI.
+    """Zakladka 4: Radio — siatka kafelkow + wykres SNR.
 
-    Dolny obszar: ostatnie pomiary z Range Testu (przeniesione
-    tu razem z nim z Firmware).
+    Dolny obszar: wykres slupkowy SNR z prawdziwych odebranych
+    wiadomosci (brickmesh_signal.py, max 50 pomiarow) — etykieta
+    z aktualna wartoscia, min/max i trendem — oraz 2 ostatnie
+    linie z Range Testu (rssi_history, bez zmian).
     """
     app.screen.blit(app.font_md.render("Radio & Mesh", True, proto_col), (cx, y))
     y += 32
@@ -1736,13 +1756,26 @@ def draw_tab_radio(app, content_w, y, cx, proto_col):
     sel = app.selected_idx % len(tiles)
     w, h = app.screen.get_size()
     bottom = h - 76
-    rssi = app.rssi_history[-4:]
-    reserve = len(rssi) * 22 + 8 if rssi else 0
+    rssi = app.rssi_history[-2:]
+    stats = signal_stats(getattr(app, "signal_history", None) or [])
+    bars = chart_bars(getattr(app, "signal_history", None) or [], width=20)
+    reserve = 22 + (52 if bars else 0) + len(rssi) * 22 + 8
     rects = grid_rects(cx, y, content_w - 32, bottom - 8 - reserve - y, len(tiles), cols=4, gap=12)
     for i, tile in enumerate(tiles):
         x, yy, tw, th = rects[i]
         draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
     ly = bottom - 8 - reserve + 4
+    app.screen.blit(app.font_sm.render(signal_label(stats), True, TEXT_COLOR), (cx, ly))
+    ly += 22
+    if bars:
+        bw = max(4, (content_w - 32) // len(bars) - 2)
+        bx = cx
+        base = ly + 44
+        for bv in bars:
+            bh = max(2, int(bv * 40))
+            pygame.draw.rect(app.screen, proto_col, (bx, base - bh, bw, bh))
+            bx += bw + 2
+        ly += 52
     for line in rssi:
         app.screen.blit(app.font_sm.render(line, True, MUTED_COLOR), (cx, ly))
         ly += 22
@@ -1833,6 +1866,8 @@ def draw_tab_about(app, y, cx, proto_col):
         ("  Wejscie na pokoj bez logowania otwiera monit o haslo.", TEXT_COLOR),
         ("  Oczekujacy: Nodes -> Pending Contacts ([A] akceptuj).", TEXT_COLOR),
         ("  Region i hash sciezki: Radio (flood scope / path hash).", TEXT_COLOR),
+        ("  Radar na zywo: Wezly (odleglosc, namiar, typ) + Mapa.", TEXT_COLOR),
+        ("  Wykres SNR: Radio (dolny obszar, ostatnie 50 pomiarow).", TEXT_COLOR),
         ("", TEXT_COLOR),
         ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
         ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
