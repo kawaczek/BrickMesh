@@ -68,7 +68,6 @@ from brickmesh_battery import BatteryMonitor
 from brickmesh_qr import (
     build_qr_matrix,
     extract_self_contact,
-    format_contact_line,
 )
 from brickmesh_tiles import TileCache
 
@@ -94,6 +93,20 @@ from brickmesh_firmware import (
     parse_meshcore_releases,
     parse_meshtastic_release,
     save_catalog,
+)
+
+# Krok 3c modularizacji: kontakty w brickmesh_contacts.py.
+# Logika jest w module; w tym pliku zostają tylko cienkie delegaty
+# (async / logowanie / stan UI). show_my_qr() nie ma tu nic do
+# przeniesienia — jego logika jest w brickmesh_qr.py od kroku 2.
+from brickmesh_contacts import (
+    build_contact_dict,
+    ensure_import_file,
+    load_import_contacts,
+    lookup_pending,
+    parse_contact_line,
+    pending_display_name,
+    write_my_contact,
 )
 
 try:
@@ -1437,40 +1450,23 @@ class BrickMeshApp:
 
     def import_contacts_file(self):
         """Import contacts from contacts_import.txt (Name,hex_key per line)."""
+        # Krok 3c modularizacji: parsowanie i plik w brickmesh_contacts.py;
+        # tu zostaje tylko async (add_contact) i logowanie.
         imp_path = os.path.join(APP_DIR, "contacts_import.txt")
-        if not os.path.exists(imp_path):
-            with open(imp_path, "w", encoding="utf-8") as f:
-                f.write("# Format: Name,64char_hex_public_key\n")
+        if ensure_import_file(imp_path):
             self.log("Created empty contacts_import.txt")
             return
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
+        contacts = load_import_contacts(imp_path)
         added = 0
-        with open(imp_path, "r", encoding="utf-8") as f:
-            lines = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
 
         async def _imp():
             nonlocal added
-            for ln in lines:
-                parts = [p.strip() for p in ln.replace(";", ",").split(",")]
-                if len(parts) >= 2 and len(parts[1]) >= 64:
-                    nm, pk = parts[0][:31], parts[1][:64].lower()
-                    ctype = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
-                    c = {
-                        "public_key": pk,
-                        "type": ctype,
-                        "flags": 0,
-                        "out_path_len": 255,
-                        "out_path_hash_mode": 0,
-                        "out_path": "",
-                        "adv_name": nm,
-                        "last_advert": 0,
-                        "adv_lat": 0.0,
-                        "adv_lon": 0.0,
-                    }
-                    await self.mc.commands.add_contact(c)
-                    added += 1
+            for c in contacts:
+                await self.mc.commands.add_contact(c)
+                added += 1
 
         asyncio.run_coroutine_threadsafe(_imp(), self._loop).result(timeout=15)
         self.log(f"Imported {added} contacts from contacts_import.txt")
@@ -1547,15 +1543,17 @@ class BrickMeshApp:
         Akceptacja = add_contact(kontakt z biblioteki) + usunięcie
         go z listy oczekujących (pop_pending_contact). Wołane
         w osobnym wątku (run_in_thread)."""
+        # Krok 3c modularizacji: lookup i nazwa w brickmesh_contacts.py;
+        # tu zostaje tylko async (add_contact / pop_pending_contact),
+        # logowanie i odświeżenie listy.
         if self.mc is None:
             self.log("Connect to MeshCore first!")
             return
-        key = str(pubkey or "").lower()
-        contact = self.pending_contacts.get(key)
+        key, contact = lookup_pending(self.pending_contacts, pubkey)
         if contact is None:
             self.log(f"Pending contact not found: {key[:6]}")
             return
-        nm = contact.get("adv_name", key[:8]) if isinstance(contact, dict) else key[:8]
+        nm = pending_display_name(contact, key)
         try:
             asyncio.run_coroutine_threadsafe(
                 self.mc.commands.add_contact(contact), self._loop
@@ -1577,9 +1575,9 @@ class BrickMeshApp:
         Kontakt nie jest jeszcze kontaktem w radiu, więc nie ma
         czego usuwać z radia — wystarczy pop_pending_contact.
         Wołane w osobnym wątku (run_in_thread)."""
-        key = str(pubkey or "").lower()
-        contact = self.pending_contacts.get(key)
-        nm = contact.get("adv_name", key[:8]) if isinstance(contact, dict) else key[:8]
+        # Krok 3c modularizacji: lookup i nazwa w brickmesh_contacts.py.
+        key, contact = lookup_pending(self.pending_contacts, pubkey)
+        nm = pending_display_name(contact, key)
         try:
             if self.mc is not None:
                 self.mc.pop_pending_contact(key)
@@ -1666,14 +1664,13 @@ class BrickMeshApp:
     def export_my_contact(self):
         """Export local XIAO name and public key to my_contact.txt."""
         # Krok 2 modularizacji: format i strażnik w brickmesh_qr.py.
+        # Krok 3c modularizacji: zapis pliku w brickmesh_contacts.py.
         contact = extract_self_contact(self.mc)
         if contact is None:
             self.log("Connect to MeshCore first!")
             return
         nm, pk = contact
-        out_path = os.path.join(APP_DIR, "my_contact.txt")
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(format_contact_line(nm, pk))
+        write_my_contact(os.path.join(APP_DIR, "my_contact.txt"), nm, pk)
         self.log(f"Exported to my_contact.txt ({nm})")
 
     def show_my_qr(self):
@@ -1788,22 +1785,10 @@ class BrickMeshApp:
                 except Exception as exc:
                     self.log(f"Invalid radio format: {exc}")
             elif self.osk_mode == "add_contact":
-                parts = [p.strip() for p in self.draft_text.replace(";", ",").split(",")]
-                if len(parts) >= 2 and len(parts[1]) >= 64 and self.mc is not None:
-                    nm, pk = parts[0][:31], parts[1][:64].lower()
-                    ctype = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 1
-                    c = {
-                        "public_key": pk,
-                        "type": ctype,
-                        "flags": 0,
-                        "out_path_len": 255,
-                        "out_path_hash_mode": 0,
-                        "out_path": "",
-                        "adv_name": nm,
-                        "last_advert": 0,
-                        "adv_lat": 0.0,
-                        "adv_lon": 0.0,
-                    }
+                # Krok 3c modularizacji: parsowanie linii w brickmesh_contacts.py.
+                c = parse_contact_line(self.draft_text)
+                if c is not None and self.mc is not None:
+                    nm = c["adv_name"]
                     def _add():
                         asyncio.run_coroutine_threadsafe(
                             self.mc.commands.add_contact(c), self._loop
@@ -1826,18 +1811,9 @@ class BrickMeshApp:
                             self.refresh_nodes()
                         self.run_in_thread(_del)
                     else:
-                        c = {
-                            "public_key": pk,
-                            "type": 1,
-                            "flags": 0,
-                            "out_path_len": 255,
-                            "out_path_hash_mode": 0,
-                            "out_path": "",
-                            "adv_name": new_nm[:31],
-                            "last_advert": 0,
-                            "adv_lat": 0.0,
-                            "adv_lon": 0.0,
-                        }
+                        # Krok 3c modularizacji: budowa słownika kontaktu
+                        # w brickmesh_contacts.py (ten sam kształt co import).
+                        c = build_contact_dict(new_nm, pk)
                         def _upd():
                             asyncio.run_coroutine_threadsafe(
                                 self.mc.commands.add_contact(c), self._loop
