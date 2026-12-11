@@ -20,6 +20,7 @@ from brickmesh_radio import (
     check_flood_scope,
     check_radio_connected,
     format_ble_devices,
+    format_ble_scan,
     next_manual_add_value,
     parse_raw_self_info_packet,
     resolve_self_info,
@@ -191,6 +192,43 @@ def test_format_ble_devices_names_and_unknown():
 
 def test_format_ble_devices_empty():
     assert format_ble_devices([]) == []
+
+
+# --- format_ble_scan ---------------------------------------------------------
+
+def _adv(uuids, rssi):
+    return SimpleNamespace(service_uuids=uuids, rssi=rssi)
+
+
+def test_format_ble_scan_flags_meshcore_and_sorts_by_rssi():
+    found = {
+        "AA:BB:CC:DD:EE:02": (
+            SimpleNamespace(name=None, address="AA:BB:CC:DD:EE:02"),
+            _adv(["0000fef3-0000-1000-8000-00805f9b34fb"], -51),
+        ),
+        "AA:BB:CC:DD:EE:01": (
+            SimpleNamespace(name="Sluchawki", address="AA:BB:CC:DD:EE:01"),
+            _adv([], -40),
+        ),
+        "AA:BB:CC:DD:EE:03": (
+            SimpleNamespace(name="", address="AA:BB:CC:DD:EE:03"),
+            _adv(["FEF3"], -70),
+        ),
+    }
+    res = format_ble_scan(found)
+    # Najsilniejszy sygnal pierwszy, bez wzgledu na to, czy to MeshCore.
+    assert [r[1] for r in res] == [
+        "AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02", "AA:BB:CC:DD:EE:03",
+    ]
+    assert res[0] == ("Sluchawki", "AA:BB:CC:DD:EE:01", -40, False)
+    assert res[1] == ("Unknown", "AA:BB:CC:DD:EE:02", -51, True)
+    assert res[2] == ("Unknown", "AA:BB:CC:DD:EE:03", -70, True)
+
+
+def test_format_ble_scan_empty_and_no_adv():
+    assert format_ble_scan({}) == []
+    devs = [SimpleNamespace(name="X", address="AA:BB")]
+    assert format_ble_scan(devs) == [("X", "AA:BB", None, False)]
 
 
 # --- ble_display_name --------------------------------------------------------

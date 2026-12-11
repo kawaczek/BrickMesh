@@ -259,8 +259,14 @@ def device_tiles(app):
         {"icon": "advert", "label": "Broadcast Advert", "status": "send now"},
         {"icon": "reboot", "label": "Reboot XIAO", "status": ""},
     ]
-    for n, a in (getattr(app, "ble_devices", None) or []):
-        tiles.append({"icon": "ble", "label": str(n)[:18], "status": str(a)})
+    for n, a, rssi, is_mc in (getattr(app, "ble_devices", None) or []):
+        label = n
+        if is_mc and (not n or n == "Unknown"):
+            label = "MeshCore radio"
+        status = str(a)
+        if rssi is not None:
+            status = f"{a} {rssi} dBm"
+        tiles.append({"icon": "ble", "label": str(label)[:18], "status": status})
     return tiles
 
 
@@ -595,8 +601,8 @@ def handle_action(app):
                     app.log("Rebooting XIAO...")
                 app.run_in_thread(_reboot)
         else:
-            name, addr = app.ble_devices[sel - 6]
-            app.run_in_thread(app.connect_ble_device, name, addr)
+            name, addr, _rssi, is_mc = app.ble_devices[sel - 6]
+            app.run_in_thread(app.connect_ble_device, name, addr, is_mc)
     elif app.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
         if app.focus == "nicklist":
             n_items = nicklist_items(app)

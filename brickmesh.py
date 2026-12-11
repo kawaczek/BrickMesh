@@ -148,6 +148,7 @@ from brickmesh_radio import (
     check_flood_scope,
     check_radio_connected,
     format_ble_devices,
+    format_ble_scan,
     next_manual_add_value,
     parse_raw_self_info_packet,
     resolve_self_info,
@@ -690,7 +691,14 @@ class BrickMeshApp:
         asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=25)
 
     def scan_ble_devices(self):
-        """Scan for nearby MeshCore BLE devices using bleak."""
+        """Scan for nearby MeshCore BLE devices using bleak (12s).
+
+        Wyniki filtrowane po serwisie BLE MeshCore (0xFEF3): jezeli jakies
+        radio MeshCore rozglasza sie w okolicy, lista pokazuje TYLKO je
+        (najsilniejszy sygnal pierwszy). Jezeli zadnego nie ma, pokazywane
+        sa wszystkie urzadzenia BLE — zeby skan nigdy nie wygladal na pusty
+        z powodu zbyt restrykcyjnego filtra.
+        """
         try:
             from bleak import BleakScanner
         except ImportError:
@@ -698,20 +706,30 @@ class BrickMeshApp:
             return
 
         async def _scan():
-            self.log("Scanning BLE devices (5s)...")
-            devices = await BleakScanner.discover(timeout=5.0)
-            # Krok 6 modularizacji: mapowanie wyników w brickmesh_radio.py.
-            self.ble_devices = format_ble_devices(devices)
-            if self.ble_devices:
-                self.log(f"Found {len(self.ble_devices)} BLE device(s). Select & press A.")
+            self.log("Scanning BLE devices (12s)...")
+            found = await BleakScanner.discover(timeout=12.0, return_adv=True)
+            # Krok 6 modularizacji: mapowanie wynikow w brickmesh_radio.py.
+            devices = format_ble_scan(found)
+            mesh = [d for d in devices if d[3]]
+            if mesh:
+                self.ble_devices = mesh
+                self.log(f"Found {len(mesh)} MeshCore BLE radio(s) — strongest first. Select & press A.")
+            elif devices:
+                self.ble_devices = devices
+                self.log(f"No MeshCore radio found — showing all {len(devices)} BLE device(s).")
             else:
+                self.ble_devices = []
                 self.log("No BLE devices found.")
+            for n, a, r, mc in self.ble_devices:
+                self.log(f"  BLE: {n} {a} {r} dBm{' [MeshCore]' if mc else ''}")
 
         asyncio.run(_scan())
 
-    def connect_ble_device(self, name, addr):
-        """Connect to a selected BLE MeshCore device."""
+    def connect_ble_device(self, name, addr, is_meshcore=False):
+        """Connect to a selected BLE MeshCore device (1 retry)."""
         self.log(f"Connecting BLE: {name} ({addr})...")
+        if not is_meshcore:
+            self.log("Note: device is not advertising the MeshCore service — connect may fail.")
         try:
             from meshcore import MeshCore
         except ImportError as exc:
@@ -730,7 +748,17 @@ class BrickMeshApp:
             self.log(f"Connected BLE: {n}")
             await self._refresh_nodes_async()
 
-        asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
+        last_exc = None
+        for attempt in (1, 2):
+            try:
+                asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
+                return
+            except Exception as exc:
+                last_exc = exc
+                if attempt == 1:
+                    self.log(f"BLE connect failed (attempt 1/2): {exc} — retrying...")
+                    time.sleep(1.0)
+        self.log(f"Failed to connect to device: {last_exc}. Is it a MeshCore radio? Try scanning again.")
 
     def _append_chat_line(self, chan, line):
         """Append a line to a specific mIRC channel buffer and global history."""
@@ -1065,6 +1093,23 @@ class BrickMeshApp:
                     self.log("Flash failed! Hold BOOT + Reset and retry.")
                     if self.flash_popup is not None:
                         self.flash_popup.update({"status": "Flash failed! Press [A] to close.", "done": True})
+            except Exception as exc:
+                # esptool FatalError (np. zerwane USB przy weryfikacji MD5)
+                # NIE jest SystemExit — wczesniej wypadal jako traceback
+                # i zostawial popup zawieszony na "Writing flash...".
+                # Zapis do 100% + padla weryfikacja = firmware najpewniej
+                # jest juz na ukladzie (esptool weryfikuje PO zapisie).
+                pct = 0.0
+                if self.flash_popup is not None:
+                    pct = float(self.flash_popup.get("pct", 0.0) or 0.0)
+                if pct >= 99.9:
+                    self.log(f"Flash written 100%, verify failed ({exc}). Firmware is probably on the chip — check BLE scan / reconnect.")
+                    if self.flash_popup is not None:
+                        self.flash_popup.update({"pct": 100.0, "status": "Written 100%! Verify failed (USB noise). Check if radio boots.", "done": True})
+                else:
+                    self.log(f"Flash stopped at {pct:.1f}%: {exc}. Hold BOOT + RESET and retry.")
+                    if self.flash_popup is not None:
+                        self.flash_popup.update({"status": f"Flash failed at {pct:.1f}%! Press [A] to close.", "done": True})
             finally:
                 sys.stdout = orig_stdout
                 serial.Serial = orig_serial

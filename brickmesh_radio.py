@@ -155,6 +155,20 @@ def build_relogin_list(saved_passwords, node_targets):
 
 # --- BLE ------------------------------------------------------------------
 
+# Serwis BLE rozglaszany przez firmware MeshCore companion (XIAO S3 WIO BLE).
+# Skanowanie BLE bez filtrowania pokazuje wszystkie urzadzenia w okolicy
+# (telefony, sluchawki, sasiedzi) — wszystkie jako "Unknown", wiec nie da
+# sie odroznic radia od obcego urzadzenia. Filtrowanie po tym UUID pokazuje
+# tylko prawdziwe radia MeshCore.
+MESHCORE_BLE_SERVICE_UUID = "0000fef3-0000-1000-8000-00805f9b34fb"
+MESHCORE_BLE_SERVICE_UUID_16 = "fef3"
+
+
+def _is_meshcore_uuid(uuid):
+    """Czy UUID serwisu BLE to serwis MeshCore (pelny albo 16-bitowy)."""
+    u = str(uuid).lower()
+    return u in (MESHCORE_BLE_SERVICE_UUID, MESHCORE_BLE_SERVICE_UUID_16)
+
 
 def format_ble_devices(devices):
     """Zmapuj urządzenia z BleakScanner.discover na (nazwa, adres).
@@ -162,6 +176,32 @@ def format_ble_devices(devices):
     Nazwa pusta/None -> "Unknown". VERBATIM ze scan_ble_devices().
     """
     return [(d.name or "Unknown", d.address) for d in devices]
+
+
+def format_ble_scan(found):
+    """Zmapuj wyniki BleakScanner.discover(return_adv=True) na liste
+    (nazwa, adres, rssi, czy_meshcore), posortowana po sile sygnalu.
+
+    `found` to dict {adres: (urzadzenie, dane_reklamy)}. Nazwa pusta/None
+    -> "Unknown". RSSI brak -> None (takie wpisy na koniec listy).
+    """
+    out = []
+    if isinstance(found, dict):
+        items = found.items()
+    else:  # lista urzadzen bez danych reklamy (stare wywolanie)
+        items = [(d.address, (d, None)) for d in found]
+    for addr, pair in items:
+        dev, adv = pair if isinstance(pair, tuple) else (pair, None)
+        name = getattr(dev, "name", None) or "Unknown"
+        uuids = []
+        rssi = None
+        if adv is not None:
+            uuids = list(getattr(adv, "service_uuids", []) or [])
+            rssi = getattr(adv, "rssi", None)
+        is_mc = any(_is_meshcore_uuid(u) for u in uuids)
+        out.append((name, addr, rssi, is_mc))
+    out.sort(key=lambda t: (t[2] is None, -(t[2] or 0)))
+    return out
 
 
 def ble_display_name(self_info, fallback):

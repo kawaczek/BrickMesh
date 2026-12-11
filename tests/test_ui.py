@@ -304,10 +304,15 @@ def test_device_tiles_order_and_ble():
         "XIAO Status", "Broadcast Advert", "Reboot XIAO",
     ]
     assert tiles[1]["status"] == "0 found"
-    tiles = device_tiles(_app(ble_devices=[("XIAO-A", "AA:BB"), ("XIAO-B", "CC:DD")]))
-    assert len(tiles) == 8
-    assert tiles[6]["label"] == "XIAO-A" and tiles[6]["status"] == "AA:BB"
-    assert tiles[7]["label"] == "XIAO-B"
+    tiles = device_tiles(_app(ble_devices=[
+        ("XIAO-A", "AA:BB", -51, True),
+        ("XIAO-B", "CC:DD", -80, False),
+        ("Unknown", "EE:FF", -60, True),
+    ]))
+    assert len(tiles) == 9
+    assert tiles[6]["label"] == "XIAO-A" and tiles[6]["status"] == "AA:BB -51 dBm"
+    assert tiles[7]["label"] == "XIAO-B" and tiles[7]["status"] == "CC:DD -80 dBm"
+    assert tiles[8]["label"] == "MeshCore radio" and tiles[8]["status"] == "EE:FF -60 dBm"
 
 
 def test_settings_tiles_meshcore_13_in_order():
