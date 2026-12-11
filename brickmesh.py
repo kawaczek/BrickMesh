@@ -72,6 +72,18 @@ from brickmesh_qr import (
 )
 from brickmesh_tiles import TileCache
 
+# Krok 3a modularizacji: ustawienia aplikacji w brickmesh_settings.py.
+# Logika jest w module; w tym pliku zostają tylko importy pod
+# oryginalnymi nazwami, żeby wywołania działały bez zmian.
+from brickmesh_settings import (
+    BLE_CONFIG_PATH,
+    SETTINGS_PATH,
+    load_ble_config,
+    load_settings,
+    save_ble_config,
+    save_settings,
+)
+
 try:
     import pygame
 except ImportError:
@@ -81,8 +93,8 @@ except ImportError:
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE_DIR = os.path.join(APP_DIR, "firmware")
 CATALOG_PATH = os.path.join(APP_DIR, "firmware_catalog.json")
-BLE_CONFIG_PATH = os.path.join(APP_DIR, "ble_config.json")
-SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
+# BLE_CONFIG_PATH / SETTINGS_PATH przeniesione do brickmesh_settings.py
+# (krok 3a modularizacji) i importowane na górze pliku.
 
 # ROLE_DESCRIPTIONS przeniesione do brickmesh_utils.py (krok 1 modularizacji)
 # i importowane na górze pliku, żeby nazwa nadal istniała w tym module.
@@ -161,18 +173,9 @@ def save_catalog(items):
         json.dump(items, f, indent=2)
 
 
-def load_ble_config():
-    """Load saved BLE MAC and PIN from ble_config.json."""
-    if not os.path.exists(BLE_CONFIG_PATH):
-        return {"address": "", "pin": "123456"}
-    with open(BLE_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_ble_config(address, pin="123456"):
-    """Save BLE MAC and PIN for automatic reconnection."""
-    with open(BLE_CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump({"address": address, "pin": pin}, f, indent=2)
+# load_ble_config() / save_ble_config() przeniesione do
+# brickmesh_settings.py (krok 3a modularizacji) i importowane
+# na górze pliku, żeby nazwa nadal istniała w tym module.
 
 
 CHAT_HISTORY_PATH = os.path.join(APP_DIR, "chat_history.json")
@@ -183,31 +186,9 @@ SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzę
 # i importowane na górze pliku.
 
 
-def load_settings():
-    """Load persisted app settings from settings.json."""
-    if not os.path.exists(SETTINGS_PATH):
-        return {"protocol": "MeshCore", "preset_idx": 0, "lang": "EN"}
-    with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_settings(protocol, preset_idx, lang="EN", self_lat=None, self_lon=None, font_delta=None, flood_scope=None, path_hash_mode=None):
-    """Persist app settings to settings.json (preserving manual location & font size if omitted)."""
-    cur = load_settings()
-    data = {
-        "protocol": protocol,
-        "preset_idx": preset_idx,
-        "lang": lang,
-        "self_lat": cur.get("self_lat") if self_lat is None else self_lat,
-        "self_lon": cur.get("self_lon") if self_lon is None else self_lon,
-        "font_delta": cur.get("font_delta", 0) if font_delta is None else font_delta,
-        # Region MeshCore ("#nazwa" albo "") i tryb hash ścieżki (0/1/2)
-        # — zachowywane, gdy wołający ich nie poda.
-        "flood_scope": cur.get("flood_scope", "") if flood_scope is None else flood_scope,
-        "path_hash_mode": cur.get("path_hash_mode", 0) if path_hash_mode is None else int(path_hash_mode),
-    }
-    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+# load_settings() / save_settings() przeniesione do brickmesh_settings.py
+# (krok 3a modularizacji) i importowane na górze pliku, żeby nazwy
+# nadal istniały w tym module.
 
 
 # get_role_description() przeniesione do brickmesh_utils.py
