@@ -343,16 +343,41 @@ def test_settings_tiles_meshcore_13_in_order():
     from brickmesh_ui import settings_tiles
 
     tiles = settings_tiles(_settings_app())
-    assert len(tiles) == 13
+    assert len(tiles) == 15
     assert [t["label"] for t in tiles] == [
         "Node Name", "Radio Preset", "Radio Manual", "Save Preset",
         "Protocol", "Language", "Font Size", "Install Dependencies",
         "Update BrickMesh", "Pobierz betę", "Flood Scope", "Path Hash",
-        "Manual Add",
+        "Manual Add", "Tryb: USB", "Tryb: BLE",
     ]
     assert tiles[1]["status"] == "EU/UK Narrow · 869.618 MHz"
     assert tiles[10]["status"] == "brak"
     assert tiles[12]["status"] == "Contacts: ?"
+    # Wybor trybu: domyslnie wybrany USB, BLE do wyboru.
+    assert tiles[13]["status"] == "wybrany"
+    assert tiles[14]["status"] == "[A] wybierz"
+    tiles = settings_tiles(_settings_app(connection_mode="ble"))
+    assert tiles[13]["status"] == "[A] wybierz"
+    assert tiles[14]["status"] == "wybrany"
+
+
+def test_connection_pill_shows_mode_and_state():
+    from brickmesh_ui import connection_pill
+
+    # BLE + polaczony.
+    p = connection_pill(_app(connection_mode="ble", busy=False, mc=object(), mt=None))
+    assert p["label"] == "BLE · Connected"
+    assert p["icon"] == "ble"
+    assert p["color"] == "accent"
+    # USB + zajety (Busy wazniejsze niz Connected).
+    p = connection_pill(_app(connection_mode="usb", busy=True, mc=object(), mt=None))
+    assert p["label"] == "USB · Busy"
+    assert p["color"] == "warn"
+    # Nic nie podlaczone.
+    p = connection_pill(_app(connection_mode="usb", busy=False, mc=None, mt=None))
+    assert p["label"] == "USB · Disconnected"
+    assert p["icon"] == "device"
+    assert p["color"] == "error"
 
 
 def test_settings_tiles_meshtastic_8_in_order():

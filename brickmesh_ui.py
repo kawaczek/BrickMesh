@@ -15,6 +15,7 @@ import math
 import os
 import time
 
+from brickmesh_connection import connection_mode_label, connection_status_pill
 from brickmesh_delivery import (
     contact_type_label,
     describe_path_len,
@@ -323,7 +324,27 @@ def settings_tiles(app):
         {"icon": "pin", "label": "Flood Scope", "status": getattr(app, "flood_scope", "") or "brak"},
         {"icon": "hash", "label": "Path Hash", "status": path_hash_label(getattr(app, "path_hash_mode", 0))},
         {"icon": "plus", "label": "Manual Add", "status": f"Contacts: {mac_s}"},
+        # Wybor trybu polaczenia USB/BLE — dwa osobne kafelki, nie
+        # jeden przelacznik: [A] na "Tryb: USB" wybiera USB, [A] na
+        # "Tryb: BLE" wybiera BLE (i rozlacza USB). Wybrany tryb ma
+        # status "wybrany". W BLE aplikacja nie laczy USB
+        # automatycznie (kabel = tylko zasilanie).
+        {"icon": "device", "label": "Tryb: USB", "status": "wybrany" if getattr(app, "connection_mode", "usb") == "usb" else "[A] wybierz"},
+        {"icon": "ble", "label": "Tryb: BLE", "status": "wybrany" if getattr(app, "connection_mode", "usb") == "ble" else "[A] wybierz"},
     ]
+
+
+def connection_pill(app):
+    """Pigulka statusu polaczenia (czysta, testowalna, bez pygame).
+
+    Pokazuje wybrany tryb (BLE z ikona BT / USB) i aktualny stan:
+    Connected / Busy / Disconnected.
+    """
+    return connection_status_pill(
+        getattr(app, "connection_mode", "usb"),
+        bool(getattr(app, "busy", False)),
+        getattr(app, "mc", None) is not None or getattr(app, "mt", None) is not None,
+    )
 
 
 def flash_tiles(app):
@@ -770,7 +791,7 @@ def handle_action(app):
             elif sel == 7:
                 app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
         else:
-            sel = app.selected_idx % 13
+            sel = app.selected_idx % 15
             if sel == 0:
                 app.osk_mode = "name"
                 app.draft_text = "BrickMesh"
@@ -837,6 +858,20 @@ def handle_action(app):
             elif sel == 12:
                 # Manual Add Contacts on/off (oczekujący).
                 app.run_in_thread(app._toggle_manual_add_thread)
+            elif sel == 13:
+                # Wybor trybu: USB (zapamietywany). Na USB nie laczy
+                # automatycznie — uzytkownik laczy z menu Urzadzenie.
+                if hasattr(app, "set_connection_mode"):
+                    app.set_connection_mode("usb")
+                else:
+                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
+            elif sel == 14:
+                # Wybor trybu: BLE (zapamietywany). Przelaczenie na
+                # BLE rozlacza biezaca sesje USB.
+                if hasattr(app, "set_connection_mode"):
+                    app.set_connection_mode("ble")
+                else:
+                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
     elif app.tab_idx == 5:  # Flash & Range
         total = 4 + len(app.catalog)
         sel = app.selected_idx % total
@@ -1189,6 +1224,42 @@ def draw_header(app, w, tab_label=None):
     return proto_col
 
 
+def draw_connection_pill(app, x, y):
+    """Pigulka statusu polaczenia w Ustawieniach: ikona trybu + stan.
+
+    Ikona to symbol Bluetooth (runa rysowana ksztaltami pygame, nie
+    emoji) dla BLE albo wtyczka USB dla USB. Kolor: zielony =
+    Connected, zolty = Busy, czerwony = Disconnected. Zwraca
+    wysokosc pigulki (32), zeby zakladka mogla przesunac kafelki.
+    """
+    pill = connection_pill(app)
+    col = {"accent": ACCENT_COLOR, "warn": WARN_COLOR, "error": ERR_COLOR}[pill["color"]]
+    label = pill["label"]
+    surf = app.font_sm.render(label, True, BG_COLOR)
+    # Ikona 22 px + odstep + tekst + marginesy.
+    pw = 22 + 8 + surf.get_width() + 18
+    ph = 32
+    pygame.draw.rect(app.screen, col, (x, y, pw, ph), border_radius=16)
+    icon_cx = x + 16
+    icon_cy = y + ph // 2
+    if pill["icon"] == "ble":
+        # Maly symbol Bluetooth: romb + pion + poziom (jak w kafelku).
+        h = 9
+        pygame.draw.polygon(app.screen, BG_COLOR, [
+            (icon_cx, icon_cy - h), (icon_cx + 6, icon_cy),
+            (icon_cx, icon_cy + h), (icon_cx - 6, icon_cy),
+        ], 2)
+        pygame.draw.line(app.screen, BG_COLOR, (icon_cx, icon_cy - h), (icon_cx, icon_cy + h), 2)
+        pygame.draw.line(app.screen, BG_COLOR, (icon_cx - 6, icon_cy), (icon_cx + 6, icon_cy), 2)
+    else:
+        # Mala wtyczka USB.
+        pygame.draw.rect(app.screen, BG_COLOR, (icon_cx - 5, icon_cy - 5, 10, 12), 2)
+        pygame.draw.line(app.screen, BG_COLOR, (icon_cx - 3, icon_cy - 5), (icon_cx - 3, icon_cy - 10), 2)
+        pygame.draw.line(app.screen, BG_COLOR, (icon_cx + 3, icon_cy - 5), (icon_cx + 3, icon_cy - 10), 2)
+    app.screen.blit(surf, (x + 30, y + (ph - surf.get_height()) // 2))
+    return ph
+
+
 def draw_tab_device(app, cx, y, content_w, proto_col):
     """Zakladka 0: Device & Connection — siatka kafelkow."""
     app.screen.blit(app.font_md.render("Device & Connection", True, proto_col), (cx, y))
@@ -1428,6 +1499,9 @@ def draw_tab_settings(app, content_w, y, cx, proto_col):
     """
     app.screen.blit(app.font_md.render("Radio & App Settings", True, proto_col), (cx, y))
     y += 32
+    # Pigulka statusu polaczenia: tryb (BLE z symbolem BT / USB)
+    # + stan (Connected / Busy / Disconnected).
+    y += draw_connection_pill(app, cx, y) + 10
     tiles = settings_tiles(app)
     sel = app.selected_idx % len(tiles)
     w, h = app.screen.get_size()
@@ -1783,8 +1857,9 @@ def draw_tile_icon(app, kind, cx, cy, color):
             pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 24, cy + sy * 10), 3)
             pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 10, cy + sy * 24), 3)
         pygame.draw.circle(s, color, (cx, cy), 4)
-    elif kind == "ble":  # runa bluetooth (romb z przekatnymi)
+    elif kind == "ble":  # symbol Bluetooth (runa: romb + pion + poziom)
         pygame.draw.polygon(s, color, [(cx, cy - 24), (cx + 13, cy), (cx, cy + 24), (cx - 13, cy)], 3)
+        pygame.draw.line(s, color, (cx, cy - 24), (cx, cy + 24), 2)
         pygame.draw.line(s, color, (cx - 13, cy), (cx + 13, cy), 2)
     elif kind == "flask":  # kolba laboratoryjna
         pygame.draw.line(s, color, (cx - 5, cy - 24), (cx - 5, cy - 8), 3)

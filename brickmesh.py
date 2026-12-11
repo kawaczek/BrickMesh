@@ -70,6 +70,17 @@ from brickmesh_qr import (
 )
 from brickmesh_tiles import TileCache
 
+# Tryb polaczenia USB/BLE (naprawa auto-USB blokujacego BLE):
+# brickmesh_connection.py — czysta logika trybu i rozlaczania sesji.
+from brickmesh_connection import (
+    connection_mode_label,
+    disconnect_session,
+    needs_disconnect_before_connect,
+    normalize_connection_mode,
+    should_auto_connect_usb,
+    should_clear_session_on_usb_loss,
+)
+
 # Krok 3a modularizacji: ustawienia aplikacji w brickmesh_settings.py.
 # Logika jest w module; w tym pliku zostają tylko importy pod
 # oryginalnymi nazwami, żeby wywołania działały bez zmian.
@@ -379,10 +390,22 @@ class BrickMeshApp:
         self.busy = False
         self.mc = None
         self.mt = None
+        # Transport aktywnej sesji: "usb" | "ble" | None. Potrzebny,
+        # zeby petla USB nie kasowala sesji BLE przy odlaczeniu kabla
+        # (USB to wtedy tylko zasilanie) i zeby przed laczeniem w druga
+        # strone rozlaczyc wlasciwa sesje.
+        self._mc_transport = None
+        # Tryb polaczenia z settings.json: "usb" (domyslny) | "ble".
+        # W trybie BLE przy starcie NIE laczymy USB automatycznie,
+        # nawet jak kabel jest podpiety — inaczej USB przejmuja radio
+        # i BLE nie ma szans sie polaczyc.
+        self.connection_mode = normalize_connection_mode(_st.get("connection_mode", "usb"))
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
-        if self.serial_ports:
+        if should_auto_connect_usb(self.connection_mode, self.serial_ports):
             self.run_in_thread(self.connect_usb_meshcore)
+        elif self.connection_mode == "ble":
+            self.log("Tryb BLE: nie lacze USB automatycznie (kabel = tylko zasilanie).")
         threading.Thread(target=self.download_map_tile, args=(False, True), daemon=True).start()
 
         # On-screen keyboard & tab menu state
@@ -441,11 +464,54 @@ class BrickMeshApp:
 
         threading.Thread(target=wrapper, daemon=True).start()
 
+    def _disconnect_current(self):
+        """Rozlacz biezaca sesje (USB albo BLE), best-effort.
+
+        Wywolywane przed laczeniem w druga strone — bez tego stara
+        sesja USB trzyma radio i BLE nie moze sie polaczyc (i odwrotnie).
+        """
+        if self.mc is None and self.mt is None:
+            return False
+        was = self._mc_transport or "usb"
+        if disconnect_session(self):
+            self.log(f"Rozlaczono ({was}).")
+            return True
+        return False
+
+    def set_connection_mode(self, mode):
+        """Ustaw zapamietywany tryb polaczenia USB/BLE i zapisz go.
+
+        Przelaczenie na BLE rozlacza biezaca sesje USB (w tle), zeby
+        radio moglo przyjac polaczenie BLE. Przelaczenie na USB nie
+        laczy automatycznie — uzytkownik laczy z menu Urzadzenie
+        albo restartuje aplikacje.
+        """
+        mode = normalize_connection_mode(mode)
+        if mode == self.connection_mode:
+            self.log(f"Tryb polaczenia: {connection_mode_label(mode)} (bez zmian)")
+            return mode
+        self.connection_mode = mode
+        save_settings(self.protocol, self.preset_idx, self.lang, connection_mode=mode)
+        self.log(f"Tryb polaczenia: {connection_mode_label(mode)} (zapisany)")
+        if mode == "ble" and (self.mc is not None or self.mt is not None):
+            self.log("Rozlaczam USB, zeby BLE moglo sie polaczyc...")
+            self.run_in_thread(self._disconnect_current)
+        return mode
+
+    def toggle_connection_mode(self):
+        """Przelacz tryb polaczenia USB <-> BLE."""
+        return self.set_connection_mode(
+            "ble" if self.connection_mode == "usb" else "usb"
+        )
+
     def connect_usb_meshcore(self):
         """Connect to MeshCore or Meshtastic over USB serial."""
-        if self.mc is not None:
-            self.log("Already connected to MeshCore!")
-            return
+        if self.mc is not None or self.mt is not None:
+            # Najpierw rozlacz biezaca sesje (np. BLE) — inaczej
+            # stara sesja trzyma radio i USB nie moze sie polaczyc.
+            if needs_disconnect_before_connect(self._mc_transport, "usb"):
+                self.log("Rozlaczam BLE przed polaczeniem USB...")
+                self._disconnect_current()
         ports = detect_serial_ports()
         self.serial_ports = ports
         if not ports:
@@ -476,6 +542,7 @@ class BrickMeshApp:
                     meshtastic.serial_interface.SerialInterface._set_hupcl_with_termios = orig_hupcl
             else:
                 self.mt = meshtastic.serial_interface.SerialInterface(devPath=port)
+            self._mc_transport = "usb"
             self.status_line = f"Meshtastic USB: {port}"
             self.log(f"Connected to Meshtastic ({port})")
             self._load_meshtastic_nodes()
@@ -524,6 +591,7 @@ class BrickMeshApp:
                 mc = await MeshCore.create_serial(port)
                 res = None
             self.mc = mc
+            self._mc_transport = "usb"
             # Krok 6 modularizacji: status i pozycja z SELF_INFO
             # w brickmesh_radio.py.
             info = resolve_self_info(res, mc.self_info)
@@ -780,12 +848,20 @@ class BrickMeshApp:
             self.log(f"MeshCore ImportError: {exc}")
             return
 
+        # Najpierw rozlacz biezaca sesje (zwykle USB): inaczej stara
+        # sesja trzyma radio/konsolę i BLE nie moze sie polaczyc.
+        if self.mc is not None or self.mt is not None:
+            if needs_disconnect_before_connect(self._mc_transport, "ble"):
+                self.log("Rozlaczam USB przed polaczeniem BLE...")
+                self._disconnect_current()
+
         save_ble_config(addr, self.ble_pin)
         subprocess.run(["bluetoothctl", "trust", addr], capture_output=True)
 
         async def _ble_conn():
             mc = await MeshCore.create_ble(addr, pin=self.ble_pin)
             self.mc = mc
+            self._mc_transport = "ble"
             # Krok 6 modularizacji: nazwa z self_info w brickmesh_radio.py.
             n = ble_display_name(mc.self_info, name)
             self.messages.append(f"[BLE] Connected: {n} ({addr})")
@@ -1026,6 +1102,7 @@ class BrickMeshApp:
                 except Exception as exc:
                     self.log(f"Radio disconnect before flash: {exc}")
                 self.mc = None
+                self._mc_transport = None
                 time.sleep(1.0)
 
         outcome = run_flash(item, FIRMWARE_DIR, log=self.log,
@@ -1109,7 +1186,7 @@ class BrickMeshApp:
         branch="main" = wersja stabilna, branch=BETA_BRANCH = beta testowa.
         """
         base = f"https://raw.githubusercontent.com/kawaczek/BrickMesh/{branch}"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "brickmesh_connection.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         if branch != "main":
             files = files + list(self.BETA_EXTRA_FILES)
         title = "Beta BrickMesh (GitHub)" if branch != "main" else "Update BrickMesh (GitHub)"
@@ -1683,8 +1760,17 @@ class BrickMeshApp:
                     if new_ports != self.serial_ports:
                         self.serial_ports = new_ports
                         if not new_ports:
-                            self.mc = None
-                            self.mt = None
+                            # Kabel USB odlaczony: kasuj sesje TYLKO gdy
+                            # jest USB. Sesja BLE ma dzialac dalej —
+                            # USB to wtedy tylko zasilanie.
+                            if should_clear_session_on_usb_loss(
+                                self.connection_mode, self._mc_transport
+                            ):
+                                self.mc = None
+                                self.mt = None
+                                self._mc_transport = None
+                            else:
+                                self.log("USB odlaczone — sesja BLE dalej aktywna.")
                         self.log(f"USB: {', '.join(new_ports) or 'Disconnected'}")
             if nodes_poll_ticks >= 900:  # ~30s at 30 FPS
                 nodes_poll_ticks = 0

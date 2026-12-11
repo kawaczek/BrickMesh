@@ -34,7 +34,10 @@ def _tmp(tmp, name):
 def test_load_settings_defaults_when_missing():
     with tempfile.TemporaryDirectory() as tmp:
         got = load_settings(_tmp(tmp, "settings.json"))
-        assert got == {"protocol": "MeshCore", "preset_idx": 0, "lang": "EN"}
+        assert got == {
+            "protocol": "MeshCore", "preset_idx": 0, "lang": "EN",
+            "connection_mode": "usb",
+        }
 
 
 def test_load_settings_defaults_are_fresh_copies():
@@ -51,7 +54,8 @@ def test_save_then_load_roundtrip():
         p = _tmp(tmp, "settings.json")
         save_settings(
             "Meshtastic", 2, lang="PL", self_lat=52.7, self_lon=15.2,
-            font_delta=3, flood_scope="#gorzow", path_hash_mode=1, path=p,
+            font_delta=3, flood_scope="#gorzow", path_hash_mode=1,
+            connection_mode="ble", path=p,
         )
         got = load_settings(p)
         assert got == {
@@ -63,6 +67,7 @@ def test_save_then_load_roundtrip():
             "font_delta": 3,
             "flood_scope": "#gorzow",
             "path_hash_mode": 1,
+            "connection_mode": "ble",
         }
 
 
@@ -71,10 +76,11 @@ def test_save_settings_preserves_omitted_fields():
         p = _tmp(tmp, "settings.json")
         save_settings(
             "MeshCore", 0, lang="EN", self_lat=52.7, self_lon=15.2,
-            font_delta=2, flood_scope="#gorzow", path_hash_mode=2, path=p,
+            font_delta=2, flood_scope="#gorzow", path_hash_mode=2,
+            connection_mode="ble", path=p,
         )
-        # Wołający nie podaje lokalizacji, czcionki, regionu ani hasha —
-        # mają zostać zachowane z poprzedniego zapisu.
+        # Wołający nie podaje lokalizacji, czcionki, regionu, hasha
+        # ani trybu — mają zostać zachowane z poprzedniego zapisu.
         save_settings("Meshtastic", 1, lang="PL", path=p)
         got = load_settings(p)
         assert got["self_lat"] == 52.7
@@ -82,6 +88,7 @@ def test_save_settings_preserves_omitted_fields():
         assert got["font_delta"] == 2
         assert got["flood_scope"] == "#gorzow"
         assert got["path_hash_mode"] == 2
+        assert got["connection_mode"] == "ble"
         assert got["protocol"] == "Meshtastic"
         assert got["preset_idx"] == 1
         assert got["lang"] == "PL"
@@ -101,6 +108,17 @@ def test_save_settings_overwrites_provided_fields():
         assert got["font_delta"] == -1
         assert got["flood_scope"] == ""
         assert got["path_hash_mode"] == 0
+
+
+def test_save_settings_connection_mode_roundtrip_and_invalid():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _tmp(tmp, "settings.json")
+        save_settings("MeshCore", 0, connection_mode="BLE", path=p)
+        assert load_settings(p)["connection_mode"] == "ble"
+        save_settings("MeshCore", 0, connection_mode="wifi", path=p)
+        assert load_settings(p)["connection_mode"] == "usb"
+        save_settings("MeshCore", 0, connection_mode=None, path=p)
+        assert load_settings(p)["connection_mode"] == "usb"
 
 
 def test_save_settings_path_hash_mode_coerced_to_int():
