@@ -36,7 +36,6 @@ from brickmesh_delivery import (
     contact_type_label,
     describe_path_len,
     dm_precheck,
-    no_ack_advice,
     send_dm_with_ack,
     split_message,
 )
@@ -107,6 +106,24 @@ from brickmesh_contacts import (
     parse_contact_line,
     pending_display_name,
     write_my_contact,
+)
+
+# Krok 4 modularizacji: czat i historia w brickmesh_chat.py.
+# Logika jest w module; w tym pliku zostają tylko cienkie delegaty
+# (stan aplikacji, async / radio, logowanie, UI).
+from brickmesh_chat import (
+    CHAT_HISTORY_PATH,
+    append_chat_line,
+    channel_error_line,
+    channel_you_line,
+    dm_failed_line,
+    is_channel_error_result,
+    load_chat_history,
+    parse_rx_event,
+    parse_slash_command,
+    resolve_sender,
+    save_chat_history,
+    you_line,
 )
 
 try:
@@ -194,7 +211,8 @@ def detect_serial_ports():
 # na górze pliku, żeby nazwa nadal istniała w tym module.
 
 
-CHAT_HISTORY_PATH = os.path.join(APP_DIR, "chat_history.json")
+# CHAT_HISTORY_PATH przeniesione do brickmesh_chat.py
+# (krok 4 modularizacji) i importowane na górze pliku.
 SHORT_TABS_PL = ["Urządzenie", "Czat", "Węzły", "Mapa", "Ustawienia", "Narzędzia", "Konsola", "O aplikacji"]
 
 
@@ -493,37 +511,27 @@ class BrickMeshApp:
             self.log(f"Connected to {name} ({port})")
 
             def _resolve_sender(prefix):
-                for _ent, (nm, tid) in self.node_targets.items():
-                    if isinstance(tid, str) and prefix and tid.lower().startswith(prefix.lower()):
-                        return nm
-                return prefix[:6] if prefix else "Node"
+                return resolve_sender(self.node_targets, prefix)
 
             def _on_rx(event):
                 self.last_rx_ts = time.monotonic()
                 p = getattr(event, "payload", None) or {}
-                txt = p.get("text", str(event)) if isinstance(p, dict) else str(event)
-                snr = p.get("SNR") if isinstance(p, dict) else None
-                if snr is not None:
-                    self.last_rx_snr = snr
+                parsed = parse_rx_event(p, str(event), _resolve_sender)
+                if parsed["snr"] is not None:
+                    self.last_rx_snr = parsed["snr"]
                 # Dedup (pkt 16): ta sama wiadomość może przyjść przez
                 # MESSAGES_WAITING i przez push, a flood ma duplikaty.
-                _prefix = p.get("pubkey_prefix", "") if isinstance(p, dict) else ""
-                _ts = p.get("timestamp") if isinstance(p, dict) else None
-                if self.msg_dedup.is_duplicate(_prefix, _ts, txt):
+                if self.msg_dedup.is_duplicate(parsed["prefix"], parsed["timestamp"], parsed["text"]):
                     return
-                snr_s = f" ({snr:+.1f}dB)" if snr is not None else ""
-                if isinstance(p, dict) and (p.get("type") == "PRIV" or "pubkey_prefix" in p):
-                    sender = _resolve_sender(p.get("pubkey_prefix", ""))
-                    ts_s = time.strftime("%m-%d %H:%M")
-                    line = f"[{ts_s}] <{sender}{snr_s}> {txt}"
+                line = parsed["line"]
+                if parsed["kind"] == "dm":
+                    sender = parsed["sender"]
                     if sender not in self.chat_channels:
                         self.chat_channels.append(sender)
                     self.chat_buffers.setdefault(sender, []).append(line)
                     if not (self.tab_idx == 1 and self.chat_target and self.chat_target[0] == sender):
                         self.unread_dm[sender] = self.unread_dm.get(sender, 0) + 1
                 else:
-                    ts_s = time.strftime("%m-%d %H:%M")
-                    line = f"[{ts_s}{snr_s}] {txt}"
                     self.chat_buffers.setdefault("#Public", []).append(line)
                 self.messages.append(line)
                 self._save_chat_history()
@@ -712,13 +720,7 @@ class BrickMeshApp:
 
     def _append_chat_line(self, chan, line):
         """Append a line to a specific mIRC channel buffer and global history."""
-        if chan not in self.chat_channels:
-            self.chat_channels.append(chan)
-        buf = self.chat_buffers.setdefault(chan, [])
-        buf.append(line)
-        if len(buf) > 100:
-            self.chat_buffers[chan] = buf[-100:]
-        self.messages.append(line)
+        append_chat_line(self.chat_channels, self.chat_buffers, self.messages, chan, line)
         self._save_chat_history()
 
     def send_mesh_message(self, text):
@@ -727,10 +729,9 @@ class BrickMeshApp:
         if not raw:
             return
         chan = self.chat_target[0] if self.chat_target else "#Public"
-        if raw.startswith("/"):
-            parts = raw.split(" ", 1)
-            cmd = parts[0].lower()
-            arg = parts[1].strip() if len(parts) > 1 else ""
+        _cmd = parse_slash_command(raw)
+        if _cmd is not None:
+            cmd, arg = _cmd
             if cmd == "/advert":
                 self.run_in_thread(self.apply_config_action, 2)
                 self._append_chat_line(chan, f"* [{time.strftime('%m-%d %H:%M')}] Sent Flood Advert")
@@ -843,13 +844,10 @@ class BrickMeshApp:
         finally:
             self.delivery_tracker.release()
         if delivered:
-            self._append_chat_line(target_name, f"[{ts_s}] <You> {text}")
+            self._append_chat_line(target_name, you_line(text, ts_s))
             self.log(f"DM delivered -> {target_name}: {text}")
         else:
-            self._append_chat_line(
-                target_name,
-                f"* [{ts_s}] NIE DOSZŁO do {target_name}: {text} — {no_ack_advice()}",
-            )
+            self._append_chat_line(target_name, dm_failed_line(target_name, text, ts_s))
             self.log(f"DM NOT delivered -> {target_name}: {text}")
 
     def _send_channel_thread(self, text, ts_s):
@@ -858,39 +856,25 @@ class BrickMeshApp:
             res = asyncio.run_coroutine_threadsafe(
                 self.mc.commands.send_chan_msg(0, text), self._loop
             ).result(timeout=15)
-            rtype = getattr(getattr(res, "type", None), "value", getattr(res, "type", ""))
-            if rtype in ("command_error", "ERROR"):
-                self._append_chat_line("#Public", f"* [{ts_s}] Błąd wysyłki na kanał: {text}")
+            if is_channel_error_result(res):
+                self._append_chat_line("#Public", channel_error_line(text, ts_s, text))
                 self.log(f"Channel send error: {res}")
                 return
         except Exception as exc:
-            self._append_chat_line("#Public", f"* [{ts_s}] Błąd wysyłki na kanał: {exc}")
+            self._append_chat_line("#Public", channel_error_line(text, ts_s, exc))
             self.log(f"Channel send error: {exc}")
             return
-        self._append_chat_line("#Public", f"[{ts_s}] <You> {text} (kanał — bez potwierdzenia)")
+        self._append_chat_line("#Public", channel_you_line(text, ts_s))
         self.log(f"Sent (channel, no ACK): {text}")
 
     @staticmethod
     def _load_chat_history():
         """Load recent chat messages from chat_history.json."""
-        if not os.path.exists(CHAT_HISTORY_PATH):
-            return ["[System] Waiting for MeshCore connection..."]
-        try:
-            with open(CHAT_HISTORY_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list) and data:
-                return [str(m) for m in data[-100:]]
-        except Exception:
-            pass
-        return ["[System] Waiting for MeshCore connection..."]
+        return load_chat_history()
 
     def _save_chat_history(self):
         """Persist recent chat messages to chat_history.json."""
-        try:
-            with open(CHAT_HISTORY_PATH, "w", encoding="utf-8") as f:
-                json.dump(self.messages[-100:], f, ensure_ascii=False)
-        except Exception:
-            pass
+        save_chat_history(self.messages)
 
     def refresh_github_catalog(self):
         """Fetch latest Xiao_S3_WIO *-merged.bin releases from meshcore-dev/MeshCore."""
