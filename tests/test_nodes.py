@@ -157,6 +157,7 @@ def test_nodes_items_full_list():
         "Add Contact (OSK)",
         "Export My Contact (my_contact.txt)",
         "Show My QR Code",
+        "Traceroute",
         "Pending Contacts (3)",
     ]
 
@@ -165,7 +166,8 @@ def test_nodes_items_empty_nodes():
     items = nodes_items([], 0)
     assert items[0] == "Channel 0: Public"
     assert items[-1] == "Pending Contacts (0)"
-    assert len(items) == 7
+    assert items[-2] == "Traceroute"
+    assert len(items) == 8
 
 
 # --- format_path ----------------------------------------------------------

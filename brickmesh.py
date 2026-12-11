@@ -309,6 +309,10 @@ class BrickMeshApp:
         # B z dowolnej zakladki tu wraca.
         self.show_home = True
         self.home_idx = 0
+        # Pod-ekran "O aplikacji": otwierany z dolu Ustawien (tab 6),
+        # [A]/[B] wraca do Ustawien. Nie jest osobna zakladka ani
+        # kafelkiem ekranu glownego.
+        self.about_view = False
         self.focus = "content"  # "content" or "nicklist"
         self.selected_idx = 0
         self.nick_idx = 0

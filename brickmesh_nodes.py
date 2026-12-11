@@ -132,6 +132,7 @@ def nodes_items(nodes_list, pending_count):
             "Add Contact (OSK)",
             "Export My Contact (my_contact.txt)",
             "Show My QR Code",
+            "Traceroute",
             f"Pending Contacts ({pending_count})",
         ]
     )
