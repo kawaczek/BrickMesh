@@ -271,23 +271,23 @@ def home_enter(app):
 # ktory obsluguje handle_action, wiec akcje sie nie zmieniaja.
 
 def device_tiles(app):
-    """Kafelki zakladki Device: 6 akcji + znalezione urzadzenia BLE."""
+    """Kafelki zakladki Device: tylko 6 stalych akcji.
+
+    Wyniki skanu BLE NIE robia tu kafelkow — zostaja w okienku
+    skanowania (ble_scan_popup), gdzie [A] wybiera urzadzenie
+    i otwiera klawiature z PIN-em. Kafelek "Scan BLE" pokazuje
+    tylko liczbe znalezionych urzadzen.
+    """
     st = getattr(app, "xiao_status", None) or {}
-    tiles = [
-        {"icon": "device", "label": "Connect USB", "status": "Auto"},
+    mode = getattr(app, "connection_mode", "usb")
+    return [
+        {"icon": "device", "label": "Connect USB", "status": "Auto" if mode == "usb" else "recznie"},
         {"icon": "scan", "label": "Scan BLE", "status": f"{len(getattr(app, 'ble_devices', None) or [])} found"},
         {"icon": "power", "label": "Disconnect", "status": ""},
         {"icon": "info", "label": "XIAO Status", "status": str(st.get("name", "--"))},
         {"icon": "advert", "label": "Broadcast Advert", "status": "send now"},
         {"icon": "reboot", "label": "Reboot XIAO", "status": ""},
     ]
-    for n, a, rssi, is_mc in (getattr(app, "ble_devices", None) or []):
-        label = ble_scan_label(n, is_mc)
-        status = str(a)
-        if rssi is not None:
-            status = f"{a} {rssi} dBm"
-        tiles.append({"icon": "ble", "label": str(label)[:18], "status": status})
-    return tiles
 
 
 def settings_tiles(app):
@@ -310,27 +310,31 @@ def settings_tiles(app):
     mac = getattr(app, "manual_add_contacts", None)
     mac_s = "ON" if mac is True else "OFF" if mac is False else "?"
     xiao_name = str((getattr(app, "xiao_status", None) or {}).get("name", "--"))
+    mode = getattr(app, "connection_mode", "usb")
+    # Kolejnosc pogrupowana logicznie (w tej samej kolejnosci
+    # obsluguje je handle_action):
+    #   0-1 Polaczenie: wybor trybu USB / BLE ([A] wybiera, zapisywane;
+    #       BLE rozlacza USB, USB nie laczy automatycznie).
+    #   2-6 Radio: nazwa, preset, reczne, zapis, protokol.
+    #   7-8 MeshCore: region (flood scope), hash sciezki.
+    #   9 Kontakty: Manual Add (oczekujacy).
+    #   10-14 Aplikacja: jezyk, czcionka, zaleznosci, aktualizacje.
     return [
+        {"icon": "device", "label": "Tryb: USB", "status": "wybrany" if mode == "usb" else "[A] wybierz"},
+        {"icon": "ble", "label": "Tryb: BLE", "status": "wybrany" if mode == "ble" else "[A] wybierz"},
         {"icon": "font", "label": "Node Name", "status": xiao_name},
         {"icon": "radio", "label": "Radio Preset", "status": f"{p[0]} · {p[1]} MHz"},
         {"icon": "radio", "label": "Radio Manual", "status": "MHz, BW, SF, CR"},
         {"icon": "download", "label": "Save Preset", "status": f"→ XIAO · {p[0]}"},
         {"icon": "refresh", "label": "Protocol", "status": f"{proto} → Meshtastic"},
+        {"icon": "pin", "label": "Flood Scope", "status": getattr(app, "flood_scope", "") or "brak"},
+        {"icon": "hash", "label": "Path Hash", "status": path_hash_label(getattr(app, "path_hash_mode", 0))},
+        {"icon": "plus", "label": "Manual Add", "status": f"Contacts: {mac_s}"},
         {"icon": "globe", "label": "Language", "status": lang},
         {"icon": "font", "label": "Font Size", "status": f"{font_pt}pt"},
         {"icon": "download", "label": "Install Dependencies", "status": "Wi-Fi · lib/"},
         {"icon": "download", "label": "Update BrickMesh", "status": "GitHub · main"},
         {"icon": "flask", "label": "Pobierz betę", "status": "GitHub · beta"},
-        {"icon": "pin", "label": "Flood Scope", "status": getattr(app, "flood_scope", "") or "brak"},
-        {"icon": "hash", "label": "Path Hash", "status": path_hash_label(getattr(app, "path_hash_mode", 0))},
-        {"icon": "plus", "label": "Manual Add", "status": f"Contacts: {mac_s}"},
-        # Wybor trybu polaczenia USB/BLE — dwa osobne kafelki, nie
-        # jeden przelacznik: [A] na "Tryb: USB" wybiera USB, [A] na
-        # "Tryb: BLE" wybiera BLE (i rozlacza USB). Wybrany tryb ma
-        # status "wybrany". W BLE aplikacja nie laczy USB
-        # automatycznie (kabel = tylko zasilanie).
-        {"icon": "device", "label": "Tryb: USB", "status": "wybrany" if getattr(app, "connection_mode", "usb") == "usb" else "[A] wybierz"},
-        {"icon": "ble", "label": "Tryb: BLE", "status": "wybrany" if getattr(app, "connection_mode", "usb") == "ble" else "[A] wybierz"},
     ]
 
 
@@ -348,13 +352,17 @@ def connection_pill(app):
 
 
 def flash_tiles(app):
-    """Kafelki zakladki Flash & Range: 4 akcje + katalog firmware."""
+    """Kafelki zakladki Flash & Range: 3 akcje + katalog firmware.
+
+    "Login to Room" usuniety stad — to nie jest flash ani pomiar
+    zasiegu, a duplikat: logowanie do pokoju jest w menu kontaktu
+    (Y) i komenda /login w czacie.
+    """
     target = getattr(app, "chat_target", None)
     tname = target[0] if target else ""
     tiles = [
         {"icon": "ping", "label": "Range Test", "status": "Ping · RSSI/SNR"},
         {"icon": "trace", "label": "Traceroute", "status": tname or "select node first"},
-        {"icon": "key", "label": "Login to Room", "status": tname or "select Room first"},
         {"icon": "refresh", "label": "Refresh Firmware", "status": "Wi-Fi · GitHub"},
     ]
     for item in (getattr(app, "catalog", None) or []):
@@ -613,8 +621,10 @@ def handle_action(app):
         handle_osk_action(app)
         return
 
-    if app.tab_idx == 0:  # Device & Link
-        total = 6 + len(app.ble_devices)
+    if app.tab_idx == 0:  # Device & Link — tylko 6 stalych akcji.
+        # Urzadzenia BLE NIE sa kafelkami: wybor urzadzenia odbywa
+        # sie w okienku skanowania (ble_scan_popup -> PIN -> laczenie).
+        total = 6
         sel = app.selected_idx % total
         if sel == 0:
             app.run_in_thread(app.connect_usb_meshcore)
@@ -667,9 +677,6 @@ def handle_action(app):
                     app.mc = None
                     app.log("Rebooting XIAO...")
                 app.run_in_thread(_reboot)
-        else:
-            name, addr, _rssi, is_mc = app.ble_devices[sel - 6]
-            app.run_in_thread(app.connect_ble_device, name, addr, is_mc)
     elif app.tab_idx == 1:  # Mesh Chat (or Right Nicklist)
         if app.focus == "nicklist":
             n_items = nicklist_items(app)
@@ -791,19 +798,34 @@ def handle_action(app):
             elif sel == 7:
                 app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
         else:
+            # Kolejnosc jak w settings_tiles(): 0-1 Polaczenie,
+            # 2-6 Radio, 7-8 MeshCore, 9 Kontakty, 10-14 Aplikacja.
             sel = app.selected_idx % 15
             if sel == 0:
+                # Wybor trybu: USB (zapamietywany).
+                if hasattr(app, "set_connection_mode"):
+                    app.set_connection_mode("usb")
+                else:
+                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
+            elif sel == 1:
+                # Wybor trybu: BLE (zapamietywany). Przelaczenie na
+                # BLE rozlacza biezaca sesje USB.
+                if hasattr(app, "set_connection_mode"):
+                    app.set_connection_mode("ble")
+                else:
+                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
+            elif sel == 2:
                 app.osk_mode = "name"
                 app.draft_text = "BrickMesh"
                 app.osk_open = True
-            elif sel == 1:
+            elif sel == 3:
                 app.preset_popup = True
-            elif sel == 2:
+            elif sel == 4:
                 app.osk_mode = "radio"
                 p = RADIO_PRESETS[app.preset_idx]
                 app.draft_text = f"{p[1]},{p[2]},{p[3]},{p[4]}"
                 app.osk_open = True
-            elif sel == 3:
+            elif sel == 5:
                 if app.mc is None:
                     app.log("Connect to XIAO first.")
                 else:
@@ -812,7 +834,7 @@ def handle_action(app):
                         app.mc.commands.set_radio(p[1], p[2], p[3], p[4]), app._loop
                     )
                     app.log(f"Saved to XIAO: {p[0]} ({p[1]} MHz)")
-            elif sel == 4:
+            elif sel == 6:
                 app.protocol = "Meshtastic"
                 app.selected_idx = 0
                 save_settings(app.protocol, app.preset_idx, app.lang)
@@ -821,20 +843,7 @@ def handle_action(app):
                 from brickmesh import detect_serial_ports
                 app.serial_ports = detect_serial_ports()
                 app.log(f"Protocol: {app.protocol} | Ports: {', '.join(app.serial_ports) or 'none'}")
-            elif sel == 5:
-                app.lang = "PL" if app.lang == "EN" else "EN"
-                save_settings(app.protocol, app.preset_idx, app.lang)
-                app.log(f"Language: {app.lang}")
-            elif sel == 6:
-                app.cycle_font_size(2)
             elif sel == 7:
-                app.run_in_thread(app.install_dependencies_wifi)
-            elif sel == 8:
-                app.run_in_thread(app.update_from_github)
-            elif sel == 9:
-                # Pobierz betę (branch testowy) z GitHuba.
-                app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
-            elif sel == 10:
                 # Region MeshCore (flood scope): OSK, puste = brak.
                 app.osk_mode = "flood_scope"
                 app.draft_text = (app.flood_scope or "").lstrip("#")
@@ -842,7 +851,7 @@ def handle_action(app):
                 app.osk_row = 0
                 app.osk_col = 0
                 app.log("Region (puste = brak): wpisz np. gorzow")
-            elif sel == 11:
+            elif sel == 8:
                 # Tryb hash ścieżki: 0 -> 1 -> 2 -> 0.
                 app.path_hash_mode = next_path_hash_mode(app.path_hash_mode)
                 save_settings(
@@ -855,25 +864,24 @@ def handle_action(app):
                 if warn:
                     app.log(warn)
                 app.run_in_thread(app._apply_path_hash_mode_thread)
-            elif sel == 12:
+            elif sel == 9:
                 # Manual Add Contacts on/off (oczekujący).
                 app.run_in_thread(app._toggle_manual_add_thread)
+            elif sel == 10:
+                app.lang = "PL" if app.lang == "EN" else "EN"
+                save_settings(app.protocol, app.preset_idx, app.lang)
+                app.log(f"Language: {app.lang}")
+            elif sel == 11:
+                app.cycle_font_size(2)
+            elif sel == 12:
+                app.run_in_thread(app.install_dependencies_wifi)
             elif sel == 13:
-                # Wybor trybu: USB (zapamietywany). Na USB nie laczy
-                # automatycznie — uzytkownik laczy z menu Urzadzenie.
-                if hasattr(app, "set_connection_mode"):
-                    app.set_connection_mode("usb")
-                else:
-                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
+                app.run_in_thread(app.update_from_github)
             elif sel == 14:
-                # Wybor trybu: BLE (zapamietywany). Przelaczenie na
-                # BLE rozlacza biezaca sesje USB.
-                if hasattr(app, "set_connection_mode"):
-                    app.set_connection_mode("ble")
-                else:
-                    app.log("Tryb polaczenia: brak obslugi w tej wersji.")
+                # Pobierz betę (branch testowy) z GitHuba.
+                app.run_in_thread(lambda: app.update_from_github(app.BETA_BRANCH))
     elif app.tab_idx == 5:  # Flash & Range
-        total = 4 + len(app.catalog)
+        total = 3 + len(app.catalog)
         sel = app.selected_idx % total
         if sel == 0:
             app.run_in_thread(app.run_range_ping)
@@ -883,16 +891,9 @@ def handle_action(app):
             else:
                 app.log("Select a node in Nodes tab first!")
         elif sel == 2:
-            if app.chat_target is not None:
-                app.osk_mode = "room_pw"
-                app.draft_text = ""
-                app.osk_open = True
-            else:
-                app.log("Select a Room in Nodes tab first!")
-        elif sel == 3:
             app.run_in_thread(app.refresh_github_catalog)
         elif app.catalog:
-            item = app.catalog[sel - 4]
+            item = app.catalog[sel - 3]
             app.run_in_thread(app.download_and_flash, item)
 
 
@@ -1526,8 +1527,8 @@ def draw_tab_flash(app, content_w, y, cx, proto_col):
     bottom = h - 76
     rssi = app.rssi_history[-4:]
     desc = None
-    if sel >= 4 and app.catalog:
-        desc = get_role_description(app.catalog[sel - 4]["name"])
+    if sel >= 3 and app.catalog:
+        desc = get_role_description(app.catalog[sel - 3]["name"])
     reserve = (26 if desc else 0) + (len(rssi) * 22 + 8 if rssi else 0)
     rects = grid_rects(cx, y, content_w - 32, bottom - 8 - reserve - y, len(tiles), cols=3, gap=12)
     for i, tile in enumerate(tiles):

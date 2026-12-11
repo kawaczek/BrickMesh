@@ -328,15 +328,19 @@ def test_device_tiles_order_and_ble():
         "XIAO Status", "Broadcast Advert", "Reboot XIAO",
     ]
     assert tiles[1]["status"] == "0 found"
+    # Wyniki skanu BLE NIE robia kafelkow — zostaja w okienku
+    # skanowania. Nawet przy 3 znalezionych urzadzeniach jest
+    # dalej tylko 6 stalych kafelkow, a "Scan BLE" liczy znaleziska.
     tiles = device_tiles(_app(ble_devices=[
         ("XIAO-A", "AA:BB", -51, True),
         ("XIAO-B", "CC:DD", -80, False),
         ("Unknown", "EE:FF", -60, True),
     ]))
-    assert len(tiles) == 9
-    assert tiles[6]["label"] == "XIAO-A" and tiles[6]["status"] == "AA:BB -51 dBm"
-    assert tiles[7]["label"] == "XIAO-B" and tiles[7]["status"] == "CC:DD -80 dBm"
-    assert tiles[8]["label"] == "MeshCore radio" and tiles[8]["status"] == "EE:FF -60 dBm"
+    assert len(tiles) == 6
+    assert tiles[1]["status"] == "3 found"
+    assert tiles[0]["status"] == "Auto"
+    tiles = device_tiles(_app(ble_devices=[], connection_mode="ble"))
+    assert tiles[0]["status"] == "recznie"
 
 
 def test_settings_tiles_meshcore_13_in_order():
@@ -344,21 +348,24 @@ def test_settings_tiles_meshcore_13_in_order():
 
     tiles = settings_tiles(_settings_app())
     assert len(tiles) == 15
+    # Kolejnosc pogrupowana: Polaczenie, Radio, MeshCore, Kontakty, Aplikacja.
     assert [t["label"] for t in tiles] == [
-        "Node Name", "Radio Preset", "Radio Manual", "Save Preset",
-        "Protocol", "Language", "Font Size", "Install Dependencies",
-        "Update BrickMesh", "Pobierz betę", "Flood Scope", "Path Hash",
-        "Manual Add", "Tryb: USB", "Tryb: BLE",
+        "Tryb: USB", "Tryb: BLE",
+        "Node Name", "Radio Preset", "Radio Manual", "Save Preset", "Protocol",
+        "Flood Scope", "Path Hash",
+        "Manual Add",
+        "Language", "Font Size", "Install Dependencies",
+        "Update BrickMesh", "Pobierz betę",
     ]
-    assert tiles[1]["status"] == "EU/UK Narrow · 869.618 MHz"
-    assert tiles[10]["status"] == "brak"
-    assert tiles[12]["status"] == "Contacts: ?"
+    assert tiles[3]["status"] == "EU/UK Narrow · 869.618 MHz"
+    assert tiles[7]["status"] == "brak"
+    assert tiles[9]["status"] == "Contacts: ?"
     # Wybor trybu: domyslnie wybrany USB, BLE do wyboru.
-    assert tiles[13]["status"] == "wybrany"
-    assert tiles[14]["status"] == "[A] wybierz"
+    assert tiles[0]["status"] == "wybrany"
+    assert tiles[1]["status"] == "[A] wybierz"
     tiles = settings_tiles(_settings_app(connection_mode="ble"))
-    assert tiles[13]["status"] == "[A] wybierz"
-    assert tiles[14]["status"] == "wybrany"
+    assert tiles[0]["status"] == "[A] wybierz"
+    assert tiles[1]["status"] == "wybrany"
 
 
 def test_connection_pill_shows_mode_and_state():
@@ -396,17 +403,18 @@ def test_flash_tiles_actions_and_catalog():
     from brickmesh_ui import flash_tiles
 
     tiles = flash_tiles(_app(chat_target=None, catalog=[]))
+    # "Login to Room" usuniety stad (duplikat z menu kontaktu / /login).
     assert [t["label"] for t in tiles] == [
-        "Range Test", "Traceroute", "Login to Room", "Refresh Firmware",
+        "Range Test", "Traceroute", "Refresh Firmware",
     ]
     assert tiles[1]["status"] == "select node first"
     tiles = flash_tiles(_app(
         chat_target=("Alice", "aa11"),
         catalog=[{"name": "Xiao_S3_WIO_v1.bin", "filename": "nie-ma-takiego.bin"}],
     ))
-    assert len(tiles) == 5
+    assert len(tiles) == 4
     assert tiles[1]["status"] == "Alice"
-    assert tiles[4]["status"] == "[WIFI]"
+    assert tiles[3]["status"] == "[WIFI]"
 
 
 def test_preset_tiles_match_radio_presets():
