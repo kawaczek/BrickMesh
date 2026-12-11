@@ -88,13 +88,13 @@ def test_nodes_tab_items_with_nodes():
 
 def test_chat_context_hint_chat_content():
     assert chat_context_hint(_app(tab_idx=1, focus="content")) == (
-        "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
+        "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Home"
     )
 
 
 def test_chat_context_hint_chat_nicklist():
     assert chat_context_hint(_app(tab_idx=1, focus="nicklist")) == (
-        "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Tabs"
+        "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Home"
     )
 
 
@@ -113,7 +113,7 @@ def test_chat_context_hint_map():
 def test_chat_context_hint_other_tabs():
     for tab in (0, 4, 5, 6, 7):
         assert chat_context_hint(_app(tab_idx=tab)) == (
-            "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
+            "[A] OK  [B] Back  [Menu] Home  [Sel+Start] Exit"
         )
 
 
@@ -234,3 +234,158 @@ def test_chat_context_hint_home():
     assert chat_context_hint(_app(show_home=True)) == (
         "[A] Open  [D-pad] Choose  [Sel+Start] Exit"
     )
+
+
+# --- Ogolna siatka kafelkow (ujednolicenie UI) ---------------------------
+
+
+def test_grid_rects_matches_home_rects():
+    from brickmesh_ui import grid_rects, home_tile_rects
+
+    assert grid_rects(14, 68, 1024 - 28, 768 - 144, 8, cols=3) == home_tile_rects(1024, 768)
+    assert grid_rects(0, 0, 100, 100, 0) == []
+    assert len(grid_rects(0, 0, 300, 200, 1, cols=3)) == 1
+
+
+def test_grid_rects_no_overlap_and_inside():
+    from brickmesh_ui import grid_rects
+
+    rects = grid_rects(14, 68, 996, 624, 13, cols=4, gap=12)
+    assert len(rects) == 13
+    for x, y, w, h in rects:
+        assert 14 <= x and x + w <= 14 + 996
+        assert 68 <= y and y + h <= 68 + 624
+    for i, (x1, y1, w1, h1) in enumerate(rects):
+        for x2, y2, w2, h2 in rects[i + 1:]:
+            assert x1 + w1 <= x2 or x2 + w2 <= x1 or y1 + h1 <= y2 or y2 + h2 <= y1
+
+
+def test_grid_move_edges_and_snap():
+    from brickmesh_ui import grid_move
+
+    assert grid_move(0, 1, 0, 8, cols=3) == 1
+    assert grid_move(0, -1, 0, 8, cols=3) == 0
+    assert grid_move(2, 1, 0, 8, cols=3) == 2
+    assert grid_move(5, 0, 1, 8, cols=3) == 7  # doskakuje do ostatniego
+    assert grid_move(7, 0, 1, 8, cols=3) == 7
+    assert grid_move(0, 0, 0, 0, cols=3) == 0
+    assert grid_move(12, 0, 0, 13, cols=4) == 12
+
+
+def test_home_idx_for_tab():
+    from brickmesh_ui import HOME_TILES, home_idx_for_tab
+
+    for i, tile in enumerate(HOME_TILES):
+        assert home_idx_for_tab(tile["tab"]) == i
+    assert home_idx_for_tab(99) == 0
+
+
+def _settings_app(**kw):
+    base = dict(
+        protocol="MeshCore",
+        preset_idx=0,
+        lang="EN",
+        font_delta=0,
+        flood_scope="",
+        path_hash_mode=0,
+        manual_add_contacts=None,
+        xiao_status={"name": "BrickMesh"},
+    )
+    base.update(kw)
+    return _app(**base)
+
+
+def test_device_tiles_order_and_ble():
+    from brickmesh_ui import device_tiles
+
+    tiles = device_tiles(_app(ble_devices=[]))
+    assert [t["label"] for t in tiles] == [
+        "Connect USB", "Scan BLE", "Disconnect",
+        "XIAO Status", "Broadcast Advert", "Reboot XIAO",
+    ]
+    assert tiles[1]["status"] == "0 found"
+    tiles = device_tiles(_app(ble_devices=[("XIAO-A", "AA:BB"), ("XIAO-B", "CC:DD")]))
+    assert len(tiles) == 8
+    assert tiles[6]["label"] == "XIAO-A" and tiles[6]["status"] == "AA:BB"
+    assert tiles[7]["label"] == "XIAO-B"
+
+
+def test_settings_tiles_meshcore_13_in_order():
+    from brickmesh_ui import settings_tiles
+
+    tiles = settings_tiles(_settings_app())
+    assert len(tiles) == 13
+    assert [t["label"] for t in tiles] == [
+        "Node Name", "Radio Preset", "Radio Manual", "Save Preset",
+        "Protocol", "Language", "Font Size", "Install Dependencies",
+        "Update BrickMesh", "Pobierz betę", "Flood Scope", "Path Hash",
+        "Manual Add",
+    ]
+    assert tiles[1]["status"] == "EU/UK Narrow · 869.618 MHz"
+    assert tiles[10]["status"] == "brak"
+    assert tiles[12]["status"] == "Contacts: ?"
+
+
+def test_settings_tiles_meshtastic_8_in_order():
+    from brickmesh_ui import settings_tiles
+
+    tiles = settings_tiles(_settings_app(protocol="Meshtastic"))
+    assert len(tiles) == 8
+    assert [t["label"] for t in tiles] == [
+        "Set Region", "Set Modem", "Protocol", "Language",
+        "Font Size", "Install Dependencies", "Update BrickMesh", "Pobierz betę",
+    ]
+    assert tiles[2]["status"] == "Meshtastic → MeshCore"
+
+
+def test_flash_tiles_actions_and_catalog():
+    from brickmesh_ui import flash_tiles
+
+    tiles = flash_tiles(_app(chat_target=None, catalog=[]))
+    assert [t["label"] for t in tiles] == [
+        "Range Test", "Traceroute", "Login to Room", "Refresh Firmware",
+    ]
+    assert tiles[1]["status"] == "select node first"
+    tiles = flash_tiles(_app(
+        chat_target=("Alice", "aa11"),
+        catalog=[{"name": "Xiao_S3_WIO_v1.bin", "filename": "nie-ma-takiego.bin"}],
+    ))
+    assert len(tiles) == 5
+    assert tiles[1]["status"] == "Alice"
+    assert tiles[4]["status"] == "[WIFI]"
+
+
+def test_preset_tiles_match_radio_presets():
+    from brickmesh_ui import RADIO_PRESETS, preset_tiles
+
+    tiles = preset_tiles()
+    assert len(tiles) == len(RADIO_PRESETS) == 4
+    assert [t["label"] for t in tiles] == [p[0] for p in RADIO_PRESETS]
+    assert tiles[0]["status"] == "869.618 MHz · BW62.5 SF8 CR8"
+
+
+def test_contact_menu_tiles_six_in_order():
+    from brickmesh_ui import CONTACT_MENU_TILES
+
+    assert [t["label"] for t in CONTACT_MENU_TILES] == [
+        "Open Chat / DM", "Traceroute", "Show on Map",
+        "Login to Room", "Reset Path", "Close",
+    ]
+
+
+def test_pending_tiles_split_label_and_status():
+    from brickmesh_ui import pending_tiles
+
+    pk = "ab12cd" * 8
+    app = _app(pending_contacts={
+        "k1": {"name": "Alice", "public_key": pk, "type": 1},
+        "k2": {"name": "Bob", "public_key": "ff" * 32, "type": 3},
+    })
+    tiles = pending_tiles(app)
+    assert len(tiles) == 2
+    assert tiles[0]["label"] == "Alice (ab12cd)"
+    assert tiles[0]["status"] == "użytkownik"
+    assert tiles[1]["label"] == "Bob (ffffff)"
+    assert tiles[1]["status"] == "pokój"
+    assert tiles[0]["icon"] is None
+    assert pending_tiles(_app(pending_contacts={})) == []

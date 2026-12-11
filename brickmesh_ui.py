@@ -98,12 +98,12 @@ def chat_context_hint(app):
     if getattr(app, "show_home", False):
         return "[A] Open  [D-pad] Choose  [Sel+Start] Exit"
     if app.tab_idx == 1:
-        return "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Tabs" if app.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
+        return "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Home" if app.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Home"
     elif app.tab_idx == 2:
         return "[A] DM  [X] Refresh  [Y] Map  [Sel] Trace  [B] Back"
     elif app.tab_idx == 3:
         return "[A] Cache  [X/Y] Zoom  [Start] Set Pos  [B] Back"
-    return "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
+    return "[A] OK  [B] Back  [Menu] Home  [Sel+Start] Exit"
 
 
 # --- Ekran glowny (home): siatka kafelkow jak launcher konsoli ---------
@@ -127,37 +127,32 @@ def home_tile_label(tile, lang="EN"):
     return tile["label_pl"] if lang == "PL" else tile["label_en"]
 
 
-def home_tile_rects(w, h, count=None, cols=HOME_COLS):
-    """Prostokaty kafelkow (x, y, szer, wys) dla ekranu w x h (czyste).
+# --- Ogolna siatka kafelkow (ten sam styl co ekran glowny) --------------
+# Pomocniki czyste (bez pygame), wspolne dla ekranu glownego i wszystkich
+# list/menu przerobionych na kafelki.
 
-    Siatka wypelnia obszar miedzy naglowkiem (y=68) a dolnym paskiem
-    (h-76), z marginesem 14 i odstepem 14 miedzy kafelkami.
-    """
-    if count is None:
-        count = len(HOME_TILES)
+def grid_rects(x, y, w, h, count, cols=3, gap=14):
+    """Prostokaty kafelkow (x, y, szer, wys) w podanym obszarze — czyste."""
+    if count <= 0:
+        return []
     rows = max(1, (count + cols - 1) // cols)
-    gap = 14
-    top, bottom = 68, h - 76
-    left, right = 14, w - 14
-    tile_w = (right - left - (cols - 1) * gap) // cols
-    tile_h = (bottom - top - (rows - 1) * gap) // rows
+    tile_w = (w - (cols - 1) * gap) // cols
+    tile_h = (h - (rows - 1) * gap) // rows
     rects = []
     for i in range(count):
         row, col = divmod(i, cols)
-        x = left + col * (tile_w + gap)
-        y = top + row * (tile_h + gap)
-        rects.append((x, y, tile_w, tile_h))
+        rx = x + col * (tile_w + gap)
+        ry = y + row * (tile_h + gap)
+        rects.append((rx, ry, tile_w, tile_h))
     return rects
 
 
-def home_move(idx, dx, dy, count=None, cols=HOME_COLS):
-    """Nowy indeks kafelka po ruchu D-padem po siatce (czyste).
+def grid_move(idx, dx, dy, count, cols=3):
+    """Nowy indeks po ruchu D-padem po siatce — czyste.
 
-    Ruch ograniczony do krawedzi siatki; w niepelnej ostatniej linii
-    zejscie w dol laduje na ostatnim istniejacym kafelku wiersza.
+    Ruch ograniczony do krawedzi; zejscie w dol w niepelnej ostatniej
+    linii laduje na ostatnim istniejacym kafelku wiersza.
     """
-    if count is None:
-        count = len(HOME_TILES)
     if count <= 0:
         return 0
     idx = max(0, min(idx, count - 1))
@@ -169,6 +164,36 @@ def home_move(idx, dx, dy, count=None, cols=HOME_COLS):
     if new >= count:
         new = count - 1
     return new
+
+
+def home_idx_for_tab(tab):
+    """Indeks kafelka ekranu glownego dla danej zakladki — czyste."""
+    for i, tile in enumerate(HOME_TILES):
+        if tile["tab"] == tab:
+            return i
+    return 0
+
+
+def home_tile_rects(w, h, count=None, cols=HOME_COLS):
+    """Prostokaty kafelkow (x, y, szer, wys) dla ekranu w x h (czyste).
+
+    Siatka wypelnia obszar miedzy naglowkiem (y=68) a dolnym paskiem
+    (h-76), z marginesem 14 i odstepem 14 miedzy kafelkami.
+    """
+    if count is None:
+        count = len(HOME_TILES)
+    return grid_rects(14, 68, w - 28, h - 144, count, cols)
+
+
+def home_move(idx, dx, dy, count=None, cols=HOME_COLS):
+    """Nowy indeks kafelka po ruchu D-padem po siatce (czyste).
+
+    Ruch ograniczony do krawedzi siatki; w niepelnej ostatniej linii
+    zejscie w dol laduje na ostatnim istniejacym kafelku wiersza.
+    """
+    if count is None:
+        count = len(HOME_TILES)
+    return grid_move(idx, dx, dy, count, cols)
 
 
 def home_tile_status(app, tile):
@@ -216,6 +241,116 @@ def home_enter(app):
     app.selected_idx = 0
     app.focus = "content"
     return tile["tab"]
+
+
+# --- Kafelki pozostalych list/menu (czyste dane) --------------------------
+# Kazdy budowniczy zwraca liste {"icon", "label", "status"} w TEJ SAMEJ
+# kolejnosci co dawna lista — indeks kafelka to ten sam selected_idx,
+# ktory obsluguje handle_action, wiec akcje sie nie zmieniaja.
+
+def device_tiles(app):
+    """Kafelki zakladki Device: 6 akcji + znalezione urzadzenia BLE."""
+    st = getattr(app, "xiao_status", None) or {}
+    tiles = [
+        {"icon": "device", "label": "Connect USB", "status": "Auto"},
+        {"icon": "scan", "label": "Scan BLE", "status": f"{len(getattr(app, 'ble_devices', None) or [])} found"},
+        {"icon": "power", "label": "Disconnect", "status": ""},
+        {"icon": "info", "label": "XIAO Status", "status": str(st.get("name", "--"))},
+        {"icon": "advert", "label": "Broadcast Advert", "status": "send now"},
+        {"icon": "reboot", "label": "Reboot XIAO", "status": ""},
+    ]
+    for n, a in (getattr(app, "ble_devices", None) or []):
+        tiles.append({"icon": "ble", "label": str(n)[:18], "status": str(a)})
+    return tiles
+
+
+def settings_tiles(app):
+    """Kafelki zakladki Radio & Settings — ta sama kolejnosc co stara lista."""
+    p = RADIO_PRESETS[getattr(app, "preset_idx", 0) % len(RADIO_PRESETS)]
+    proto = getattr(app, "protocol", "MeshCore")
+    lang = getattr(app, "lang", "EN")
+    font_pt = 18 + getattr(app, "font_delta", 0)
+    if proto == "Meshtastic":
+        return [
+            {"icon": "globe", "label": "Set Region", "status": "EU_868"},
+            {"icon": "radio", "label": "Set Modem", "status": "LONG_FAST"},
+            {"icon": "refresh", "label": "Protocol", "status": f"{proto} → MeshCore"},
+            {"icon": "globe", "label": "Language", "status": lang},
+            {"icon": "font", "label": "Font Size", "status": f"{font_pt}pt"},
+            {"icon": "download", "label": "Install Dependencies", "status": "Wi-Fi · lib/"},
+            {"icon": "download", "label": "Update BrickMesh", "status": "GitHub · main"},
+            {"icon": "flask", "label": "Pobierz betę", "status": "GitHub · beta"},
+        ]
+    mac = getattr(app, "manual_add_contacts", None)
+    mac_s = "ON" if mac is True else "OFF" if mac is False else "?"
+    xiao_name = str((getattr(app, "xiao_status", None) or {}).get("name", "--"))
+    return [
+        {"icon": "font", "label": "Node Name", "status": xiao_name},
+        {"icon": "radio", "label": "Radio Preset", "status": f"{p[0]} · {p[1]} MHz"},
+        {"icon": "radio", "label": "Radio Manual", "status": "MHz, BW, SF, CR"},
+        {"icon": "download", "label": "Save Preset", "status": f"→ XIAO · {p[0]}"},
+        {"icon": "refresh", "label": "Protocol", "status": f"{proto} → Meshtastic"},
+        {"icon": "globe", "label": "Language", "status": lang},
+        {"icon": "font", "label": "Font Size", "status": f"{font_pt}pt"},
+        {"icon": "download", "label": "Install Dependencies", "status": "Wi-Fi · lib/"},
+        {"icon": "download", "label": "Update BrickMesh", "status": "GitHub · main"},
+        {"icon": "flask", "label": "Pobierz betę", "status": "GitHub · beta"},
+        {"icon": "pin", "label": "Flood Scope", "status": getattr(app, "flood_scope", "") or "brak"},
+        {"icon": "hash", "label": "Path Hash", "status": path_hash_label(getattr(app, "path_hash_mode", 0))},
+        {"icon": "plus", "label": "Manual Add", "status": f"Contacts: {mac_s}"},
+    ]
+
+
+def flash_tiles(app):
+    """Kafelki zakladki Flash & Range: 4 akcje + katalog firmware."""
+    target = getattr(app, "chat_target", None)
+    tname = target[0] if target else ""
+    tiles = [
+        {"icon": "ping", "label": "Range Test", "status": "Ping · RSSI/SNR"},
+        {"icon": "trace", "label": "Traceroute", "status": tname or "select node first"},
+        {"icon": "key", "label": "Login to Room", "status": tname or "select Room first"},
+        {"icon": "refresh", "label": "Refresh Firmware", "status": "Wi-Fi · GitHub"},
+    ]
+    for item in (getattr(app, "catalog", None) or []):
+        cached = os.path.exists(os.path.join(FIRMWARE_DIR, item["filename"]))
+        tiles.append({
+            "icon": "flash",
+            "label": str(item["name"]),
+            "status": "[CACHED]" if cached else "[WIFI]",
+        })
+    return tiles
+
+
+# Menu kontekstowe kontaktu (Y) — ta sama kolejnosc co stara lista.
+CONTACT_MENU_TILES = [
+    {"icon": "chat", "label": "Open Chat / DM", "status": ""},
+    {"icon": "trace", "label": "Traceroute", "status": "Path Discovery"},
+    {"icon": "map", "label": "Show on Map", "status": ""},
+    {"icon": "key", "label": "Login to Room", "status": "Password..."},
+    {"icon": "refresh", "label": "Reset Path", "status": "Routing"},
+    {"icon": "power", "label": "Close", "status": ""},
+]
+
+
+def preset_tiles():
+    """Kafelki wyboru presetu radia — ta sama kolejnosc co RADIO_PRESETS."""
+    return [
+        {"icon": "radio", "label": p[0], "status": f"{p[1]} MHz · BW{p[2]} SF{p[3]} CR{p[4]}"}
+        for p in RADIO_PRESETS
+    ]
+
+
+def pending_tiles(app):
+    """Kafelki oczekujacych kontaktow: etykieta = nazwa (klucz), status = typ."""
+    tiles = []
+    for c in pending_contacts_list(getattr(app, "pending_contacts", None)):
+        full = pending_contact_label(c)
+        if " — " in full:
+            label, status = full.split(" — ", 1)
+        else:
+            label, status = full, ""
+        tiles.append({"icon": None, "label": label, "status": status})
+    return tiles
 
 
 
@@ -400,12 +535,6 @@ def handle_action(app):
     if getattr(app, "show_home", False):
         # Ekran glowny: A wchodzi w wybrany kafelek.
         home_enter(app)
-        return
-    if app.menu_open:
-        app.tab_idx = app.menu_idx % len(TABS)
-        app.selected_idx = 0
-        app.menu_open = False
-        app.focus = "content"
         return
     if app.osk_open:
         handle_osk_action(app)
@@ -686,16 +815,12 @@ def handle_nav(app, dx, dy):
         app.status_popup = False
         return
     if app.contact_menu is not None:
-        if dy != 0:
-            app.contact_menu["idx"] = (app.contact_menu["idx"] + dy) % 6
+        # Menu kontaktu to siatka kafelkow 3x2 — D-pad w 2 osiach.
+        app.contact_menu["idx"] = grid_move(app.contact_menu["idx"], dx, dy, len(CONTACT_MENU_TILES), cols=3)
         return
     if app.preset_popup:
-        if dy != 0:
-            app.preset_idx = (app.preset_idx + dy) % len(RADIO_PRESETS)
-        return
-    if app.menu_open:
-        if dy != 0:
-            app.menu_idx = (app.menu_idx + dy) % len(TABS)
+        # Wybór presetu to siatka kafelkow 2x2 — D-pad w 2 osiach.
+        app.preset_idx = grid_move(app.preset_idx, dx, dy, len(RADIO_PRESETS), cols=2)
         return
     if app.osk_open:
         rows = osk_rows(app.osk_shift)
@@ -706,13 +831,24 @@ def handle_nav(app, dx, dy):
             app.osk_col = (app.osk_col + dx) % len(rows[app.osk_row])
         return
     if app.pending_view:
-        if dy != 0:
-            app.pending_idx = max(0, app.pending_idx + dy)
+        # Oczekujacy to siatka kafelkow 2 kolumny — D-pad w 2 osiach.
+        n_pend = len(pending_contacts_list(app.pending_contacts))
+        app.pending_idx = grid_move(app.pending_idx, dx, dy, n_pend, cols=2)
         return
 
     if getattr(app, "show_home", False):
         # Ekran glowny: D-pad porusza sie po siatce kafelkow.
         app.home_idx = home_move(app.home_idx, dx, dy)
+        return
+
+    if app.tab_idx == 0:  # Device — siatka kafelkow 3 kolumny
+        app.selected_idx = grid_move(app.selected_idx, dx, dy, len(device_tiles(app)), cols=3)
+        return
+    if app.tab_idx == 4:  # Radio & Settings — siatka kafelkow 4 kolumny
+        app.selected_idx = grid_move(app.selected_idx, dx, dy, len(settings_tiles(app)), cols=4)
+        return
+    if app.tab_idx == 5:  # Flash & Range — siatka kafelkow 3 kolumny
+        app.selected_idx = grid_move(app.selected_idx, dx, dy, len(flash_tiles(app)), cols=3)
         return
 
     if app.tab_idx == 3:  # Offline Map pan
@@ -789,8 +925,6 @@ def handle_events(app):
                     app.flash_popup = None
                 elif app.preset_popup:
                     app.preset_popup = False
-                elif app.menu_open:
-                    app.menu_open = False
                 elif app.osk_open:
                     app.draft_text = app.draft_text[:-1]
                 elif app.pending_view:
@@ -894,10 +1028,10 @@ def handle_events(app):
             elif event.button == 7 and app.tab_idx == 3:  # Y -> Zoom Out
                 app.map_zoom = max(6, app.map_zoom - 1)
                 app.run_in_thread(app.download_map_tile, False)
-            elif event.button == 12:  # Menu button toggles tab menu
+            elif event.button == 12:  # Menu button opens home grid
                 if not getattr(app, "show_home", False):
-                    app.menu_open = not app.menu_open
-                    app.menu_idx = app.tab_idx
+                    app.home_idx = home_idx_for_tab(app.tab_idx)
+                    app.show_home = True
             # Select (14) + Start (13) combo to exit; Start alone on Map saves My Pos
             exit_combo = any(
                 js.get_numbuttons() > 14 and js.get_button(14) and js.get_button(13)
@@ -985,33 +1119,24 @@ def draw_header(app, w, tab_label=None):
 
 
 def draw_tab_device(app, cx, y, content_w, proto_col):
-    """Zakladka 0: Device & Connection."""
+    """Zakladka 0: Device & Connection — siatka kafelkow."""
     app.screen.blit(app.font_md.render("Device & Connection", True, proto_col), (cx, y))
     y += 32
-    dev_items = [
-        "Connect USB (Auto)",
-        "Scan BLE Devices",
-        "Disconnect",
-        "XIAO Device Status",
-        "Broadcast Advert Now",
-        "Reboot XIAO",
-    ] + [f"BLE: {n} ({a})" for n, a in app.ble_devices]
-    sel = app.selected_idx % len(dev_items)
-    for idx, item in enumerate(dev_items):
-        is_sel = idx == sel and app.focus == "content"
-        if is_sel:
-            pygame.draw.rect(app.screen, proto_col, (cx - 6, y - 3, content_w - 20, 25), border_radius=6)
-            color = BG_COLOR
-        else:
-            color = proto_col if idx == sel else TEXT_COLOR
-        app.screen.blit(app.font_sm.render(item, True, color), (cx, y))
-        y += 27
-    y += 10
+    tiles = device_tiles(app)
+    sel = app.selected_idx % len(tiles)
+    w, h = app.screen.get_size()
+    bottom = h - 76
+    # Dolne 2 linie: porty USB i status XIAO (jak dawniej pod lista).
+    reserve = 58
+    rects = grid_rects(cx, y, content_w - 32, bottom - 8 - reserve - y, len(tiles), cols=3, gap=12)
+    for i, tile in enumerate(tiles):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
+    ly = bottom - reserve + 4
     ports_txt = ", ".join(app.serial_ports) if app.serial_ports else "None detected"
-    app.screen.blit(app.font_sm.render(f"USB Ports: {ports_txt}", True, MUTED_COLOR), (cx, y))
-    y += 24
+    app.screen.blit(app.font_sm.render(f"USB Ports: {ports_txt}", True, MUTED_COLOR), (cx, ly))
     st = app.xiao_status
-    app.screen.blit(app.font_sm.render(f"XIAO: {st['name']} | {st['freq']} | TX {st['tx']}", True, MUTED_COLOR), (cx, y))
+    app.screen.blit(app.font_sm.render(f"XIAO: {st['name']} | {st['freq']} | TX {st['tx']}", True, MUTED_COLOR), (cx, ly + 24))
 
 
 def draw_tab_chat(app, content_x, content_w, y, cx, h, proto_col):
@@ -1225,90 +1350,51 @@ def draw_tab_map(app, content_w, y, cx, h, proto_col):
 
 
 def draw_tab_settings(app, content_w, y, cx, proto_col):
-    """Zakladka 4: Radio & Settings."""
+    """Zakladka 4: Radio & Settings — siatka kafelkow.
+
+    Uwaga: ogon logow, ktory dawniej wisial pod lista, zniknal z tej
+    zakladki — logi w calosci sa w zakladce Konsola.
+    """
     app.screen.blit(app.font_md.render("Radio & App Settings", True, proto_col), (cx, y))
     y += 32
-    if app.protocol == "Meshtastic":
-        cfg_items = [
-            "Set Region: EU_868",
-            "Set Modem: LONG_FAST",
-            f"Protocol: {app.protocol} (Press [A] to switch)",
-            f"Language: {app.lang} (Press [A] to switch)",
-            f"Font Size: {18 + app.font_delta}pt ([A] Cycle)",
-            "[Wi-Fi] Install Dependencies (lib/)",
-            "[Wi-Fi] Update BrickMesh from GitHub",
-            "[Wi-Fi] Pobierz betę (branch testowy)",
-        ]
-    else:
-        p = RADIO_PRESETS[app.preset_idx]
-        _mac = (
-            "ON" if app.manual_add_contacts is True
-            else "OFF" if app.manual_add_contacts is False
-            else "?"
-        )
-        cfg_items = [
-            "Node Name...",
-            f"Radio Preset: {p[0]} ({p[1]} MHz)",
-            "Radio Manual (MHz,BW,SF,CR)...",
-            "Save Preset to XIAO",
-            f"Protocol: {app.protocol} (Press [A] to switch)",
-            f"Language: {app.lang} (Press [A] to switch)",
-            f"Font Size: {18 + app.font_delta}pt ([A] Cycle)",
-            "[Wi-Fi] Install Dependencies (lib/)",
-            "[Wi-Fi] Update BrickMesh from GitHub",
-            "[Wi-Fi] Pobierz betę (branch testowy)",
-            f"Flood Scope (region): {app.flood_scope or 'brak'} [A] wpisz",
-            f"Path Hash: {path_hash_label(app.path_hash_mode)} [A] zmień",
-            f"Manual Add Contacts: {_mac} [A] przełącz",
-        ]
-    sel = app.selected_idx % len(cfg_items)
-    for idx, label in enumerate(cfg_items):
-        is_sel = idx == sel and app.focus == "content"
-        if is_sel:
-            pygame.draw.rect(app.screen, proto_col, (cx - 6, y - 3, content_w - 20, 26), border_radius=6)
-            color = BG_COLOR
-        else:
-            color = proto_col if idx == sel else TEXT_COLOR
-        app.screen.blit(app.font_sm.render(label, True, color), (cx, y))
-        y += 28
-    y += 12
-    for log_line in app.logs[-6:]:
-        app.screen.blit(app.font_sm.render(log_line[:64], True, MUTED_COLOR), (cx, y))
-        y += 22
+    tiles = settings_tiles(app)
+    sel = app.selected_idx % len(tiles)
+    w, h = app.screen.get_size()
+    bottom = h - 76
+    rects = grid_rects(cx, y, content_w - 32, bottom - 8 - y, len(tiles), cols=4, gap=12)
+    for i, tile in enumerate(tiles):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
 
 
 def draw_tab_flash(app, content_w, y, cx, proto_col):
-    """Zakladka 5: Flash XIAO & Range Test."""
+    """Zakladka 5: Flash XIAO & Range Test — siatka kafelkow.
+
+    Dolny obszar (jak dawniej): opis roli zaznaczonego firmware
+    oraz ostatnie pomiary RSSI z Range Testu.
+    """
     app.screen.blit(app.font_md.render("Flash XIAO & Range Test", True, proto_col), (cx, y))
     y += 32
-    tr_lbl = f"Traceroute -> {app.chat_target[0]}" if app.chat_target else "Traceroute (select node first)"
-    rm_lbl = f"Login to Room -> {app.chat_target[0]}" if app.chat_target else "Login to Room (select Room first)"
-    entries = [
-        "Range Test: Ping & Measure RSSI/SNR",
-        tr_lbl,
-        rm_lbl,
-        "[Wi-Fi] Refresh GitHub Firmware List",
-    ] + [
-        f"Flash: {item['name']} {'[CACHED]' if os.path.exists(os.path.join(FIRMWARE_DIR, item['filename'])) else '[WIFI]'}"
-        for item in app.catalog
-    ]
-    sel = app.selected_idx % len(entries)
-    for idx, label in enumerate(entries):
-        is_sel = idx == sel and app.focus == "content"
-        if is_sel:
-            pygame.draw.rect(app.screen, proto_col, (cx - 6, y - 3, content_w - 20, 25), border_radius=6)
-            color = BG_COLOR
-        else:
-            color = proto_col if idx == sel else TEXT_COLOR
-        app.screen.blit(app.font_sm.render(label[:56], True, color), (cx, y))
-        y += 27
+    tiles = flash_tiles(app)
+    sel = app.selected_idx % len(tiles)
+    w, h = app.screen.get_size()
+    bottom = h - 76
+    rssi = app.rssi_history[-4:]
+    desc = None
     if sel >= 4 and app.catalog:
         desc = get_role_description(app.catalog[sel - 4]["name"])
-        app.screen.blit(app.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, y + 6))
-        y += 26
-    for line in app.rssi_history[-4:]:
-        app.screen.blit(app.font_sm.render(line, True, MUTED_COLOR), (cx, y))
-        y += 22
+    reserve = (26 if desc else 0) + (len(rssi) * 22 + 8 if rssi else 0)
+    rects = grid_rects(cx, y, content_w - 32, bottom - 8 - reserve - y, len(tiles), cols=3, gap=12)
+    for i, tile in enumerate(tiles):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
+    ly = bottom - 8 - reserve + 4
+    if desc:
+        app.screen.blit(app.font_sm.render(f"Info: {desc}", True, WARN_COLOR), (cx, ly))
+        ly += 26
+    for line in rssi:
+        app.screen.blit(app.font_sm.render(line, True, MUTED_COLOR), (cx, ly))
+        ly += 22
 
 
 def draw_tab_console(app, y, cx, proto_col):
@@ -1370,56 +1456,40 @@ def draw_flash_popup(app, w, h):
 
 
 def draw_contact_menu(app, w, h, proto_col):
-    """Menu kontekstowe kontaktu."""
-    pw, ph = 420, 260
+    """Menu kontekstowe kontaktu — siatka kafelkow 3x2."""
+    tiles = CONTACT_MENU_TILES
+    pw, ph = 780, 340
     px, py = (w - pw) // 2, (h - ph) // 2
     pygame.draw.rect(app.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
     pygame.draw.rect(app.screen, proto_col, (px, py, pw, ph), 2, border_radius=10)
     app.screen.blit(app.font_md.render(app.contact_menu["name"][:26], True, proto_col), (px + 18, py + 14))
-    cm_items = [
-        "Open Chat / DM",
-        "Traceroute (Path Discovery)",
-        "Show on Map",
-        "Login to Room (Password)...",
-        "Reset Routing Path",
-        "Close",
-    ]
-    cy = py + 52
-    for idx, lbl in enumerate(cm_items):
-        sel_c = idx == (app.contact_menu["idx"] % len(cm_items))
-        if sel_c:
-            pygame.draw.rect(app.screen, proto_col, (px + 14, cy - 3, pw - 28, 28), border_radius=6)
-            col = BG_COLOR
-        else:
-            col = TEXT_COLOR
-        app.screen.blit(app.font_sm.render(lbl, True, col), (px + 22, cy + 2))
-        cy += 32
+    rects = grid_rects(px + 14, py + 52, pw - 28, ph - 66, len(tiles), cols=3, gap=12)
+    sel = app.contact_menu["idx"] % len(tiles)
+    for i, tile in enumerate(tiles):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
 
 
 def draw_pending_popup(app, w, h, proto_col):
-    """Popup listy oczekujacych kontaktow."""
-    # Lista oczekujących kontaktów (manual_add_contacts).
-    pw, ph = 620, 340
+    """Popup listy oczekujacych kontaktow — siatka kafelkow 2 kolumny."""
+    pw, ph = 760, 420
     px, py = (w - pw) // 2, (h - ph) // 2
     pygame.draw.rect(app.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
     pygame.draw.rect(app.screen, WARN_COLOR, (px, py, pw, ph), 2, border_radius=10)
     app.screen.blit(app.font_md.render("Oczekujący kontakty", True, WARN_COLOR), (px + 20, py + 14))
     app.screen.blit(app.font_sm.render("[A] Zaakceptuj  [X] Odrzuć  [B] Wróć", True, MUTED_COLOR), (px + 20, py + 44))
-    _pend_lst = pending_contacts_list(app.pending_contacts)
-    _py = py + 78
-    if not _pend_lst:
+    tiles = pending_tiles(app)
+    if not tiles:
+        _py = py + 78
         app.screen.blit(app.font_sm.render("Brak oczekujących. Nowe osoby trafią tu,", True, TEXT_COLOR), (px + 20, _py))
         app.screen.blit(app.font_sm.render("gdy manual_add_contacts jest ON (Ustawienia).", True, TEXT_COLOR), (px + 20, _py + 24))
-    else:
-        for _pi, _pc in enumerate(_pend_lst[:8]):
-            _is_sel = _pi == (app.pending_idx % len(_pend_lst))
-            if _is_sel:
-                pygame.draw.rect(app.screen, proto_col, (px + 14, _py - 3, pw - 28, 26), border_radius=6)
-                _col = BG_COLOR
-            else:
-                _col = TEXT_COLOR
-            app.screen.blit(app.font_sm.render(pending_contact_label(_pc)[:52], True, _col), (px + 22, _py))
-            _py += 30
+        return
+    shown = tiles[:8]
+    rects = grid_rects(px + 14, py + 78, pw - 28, ph - 92, len(shown), cols=2, gap=10)
+    sel = app.pending_idx % len(tiles)
+    for i, tile in enumerate(shown):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, proto_col)
 
 
 def draw_trace_popup(app, w, h, proto_col):
@@ -1458,34 +1528,18 @@ def draw_status_popup(app, w, h, proto_col):
 
 
 def draw_preset_popup(app, w, h):
-    """Popup wyboru presetu radia."""
-    pw, ph = 520, len(RADIO_PRESETS) * 40 + 60
+    """Popup wyboru presetu radia — siatka kafelkow 2x2."""
+    tiles = preset_tiles()
+    pw, ph = 780, 320
     px, py = (w - pw) // 2, (h - ph) // 2
     pygame.draw.rect(app.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
     pygame.draw.rect(app.screen, ACCENT_COLOR, (px, py, pw, ph), 2, border_radius=10)
     app.screen.blit(app.font_md.render("Select Radio Preset ([A] Apply)", True, ACCENT_COLOR), (px + 20, py + 14))
-    ry = py + 54
-    for idx, p in enumerate(RADIO_PRESETS):
-        sel = idx == app.preset_idx
-        col = ACCENT_COLOR if sel else TEXT_COLOR
-        pref = "> " if sel else "  "
-        txt = f"{pref}{p[0]}: {p[1]} MHz (BW{p[2]} SF{p[3]} CR{p[4]})"
-        app.screen.blit(app.font_sm.render(txt, True, col), (px + 20, ry))
-        ry += 38
-
-
-def draw_tab_menu(app):
-    """Menu wyboru zakladki ([Menu])."""
-    menu_rect = pygame.Rect(40, 70, 340, len(TABS) * 38 + 30)
-    pygame.draw.rect(app.screen, PANEL_COLOR, menu_rect, border_radius=8)
-    pygame.draw.rect(app.screen, ACCENT_COLOR, menu_rect, 2, border_radius=8)
-    my = 86
-    for idx, name in enumerate(TABS):
-        sel = idx == app.menu_idx
-        color = ACCENT_COLOR if sel else TEXT_COLOR
-        prefix = "> " if sel else "  "
-        app.screen.blit(app.font_md.render(prefix + name, True, color), (56, my))
-        my += 36
+    rects = grid_rects(px + 14, py + 54, pw - 28, ph - 68, len(tiles), cols=2, gap=12)
+    sel = app.preset_idx % len(tiles)
+    for i, tile in enumerate(tiles):
+        x, yy, tw, th = rects[i]
+        draw_tile(app, x, yy, tw, th, tile["icon"], tile["label"], tile["status"], i == sel, ACCENT_COLOR)
 
 
 def draw_status_bar(app, w, h):
@@ -1564,10 +1618,138 @@ def draw_tile_icon(app, kind, cx, cy, color):
     elif kind == "console":  # prompt ">_"
         t = app.font_md.render(">_", True, color)
         s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+    elif kind == "power":  # kolko + kreska
+        pygame.draw.arc(s, color, (cx - 20, cy - 22, 40, 40), 0.9, math.pi * 2 - 0.9, 3)
+        pygame.draw.line(s, color, (cx, cy - 26), (cx, cy - 6), 3)
+    elif kind == "refresh":  # okragla strzalka
+        pygame.draw.arc(s, color, (cx - 22, cy - 22, 44, 44), 0.6, math.pi * 2 - 0.4, 3)
+        pygame.draw.polygon(s, color, [(cx + 22, cy - 20), (cx + 10, cy - 26), (cx + 16, cy - 8)])
+    elif kind == "download":  # strzalka w dol + tacka
+        pygame.draw.line(s, color, (cx, cy - 24), (cx, cy + 8), 3)
+        pygame.draw.polygon(s, color, [(cx - 10, cy - 2), (cx + 10, cy - 2), (cx, cy + 14)])
+        pygame.draw.line(s, color, (cx - 20, cy + 22), (cx + 20, cy + 22), 3)
+    elif kind == "upload":  # strzalka w gore + tacka
+        pygame.draw.line(s, color, (cx, cy + 24), (cx, cy - 8), 3)
+        pygame.draw.polygon(s, color, [(cx - 10, cy + 2), (cx + 10, cy + 2), (cx, cy - 14)])
+        pygame.draw.line(s, color, (cx - 20, cy + 22), (cx + 20, cy + 22), 3)
+    elif kind == "plus":  # znak +
+        pygame.draw.line(s, color, (cx - 18, cy), (cx + 18, cy), 4)
+        pygame.draw.line(s, color, (cx, cy - 18), (cx, cy + 18), 4)
+    elif kind == "gear":  # kolko zebate (uproszczone)
+        pygame.draw.circle(s, color, (cx, cy), 12, 3)
+        for ang in range(0, 360, 45):
+            a = math.radians(ang)
+            pygame.draw.line(s, color, (cx + int(14 * math.cos(a)), cy + int(14 * math.sin(a))),
+                             (cx + int(24 * math.cos(a)), cy + int(24 * math.sin(a))), 3)
+    elif kind == "globe":  # kula ziemska (uproszczona)
+        pygame.draw.circle(s, color, (cx, cy), 24, 3)
+        pygame.draw.ellipse(s, color, (cx - 10, cy - 24, 20, 48), 2)
+        pygame.draw.line(s, color, (cx - 24, cy), (cx + 24, cy), 2)
+    elif kind == "font":  # "Aa"
+        t = app.font_md.render("Aa", True, color)
+        s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+    elif kind == "wifi":  # fale Wi-Fi
+        pygame.draw.arc(s, color, (cx - 26, cy - 6, 52, 52), math.pi * 1.15, math.pi * 1.85, 3)
+        pygame.draw.arc(s, color, (cx - 16, cy + 4, 32, 32), math.pi * 1.15, math.pi * 1.85, 3)
+        pygame.draw.circle(s, color, (cx, cy + 16), 4)
+    elif kind == "key":  # klucz
+        pygame.draw.circle(s, color, (cx - 12, cy - 10), 10, 3)
+        pygame.draw.line(s, color, (cx - 4, cy - 2), (cx + 18, cy + 20), 3)
+        pygame.draw.line(s, color, (cx + 12, cy + 14), (cx + 20, cy + 6), 3)
+        pygame.draw.line(s, color, (cx + 18, cy + 20), (cx + 24, cy + 12), 3)
+    elif kind == "clock":  # zegar
+        pygame.draw.circle(s, color, (cx, cy), 24, 3)
+        pygame.draw.line(s, color, (cx, cy), (cx, cy - 14), 3)
+        pygame.draw.line(s, color, (cx, cy), (cx + 10, cy + 6), 3)
+    elif kind == "trace":  # trasa: 3 kropki polaczone linia
+        pygame.draw.line(s, color, (cx - 20, cy + 16), (cx, cy - 6), 2)
+        pygame.draw.line(s, color, (cx, cy - 6), (cx + 20, cy - 18), 2)
+        pygame.draw.circle(s, color, (cx - 20, cy + 16), 5)
+        pygame.draw.circle(s, color, (cx, cy - 6), 5)
+        pygame.draw.circle(s, color, (cx + 20, cy - 18), 5)
+    elif kind == "room":  # drzwi z klamka
+        pygame.draw.rect(s, color, (cx - 16, cy - 24, 32, 48), 3)
+        pygame.draw.circle(s, color, (cx + 8, cy + 2), 3)
+    elif kind == "scan":  # narożniki skanowania
+        for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+            pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 24, cy + sy * 10), 3)
+            pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 10, cy + sy * 24), 3)
+        pygame.draw.circle(s, color, (cx, cy), 4)
+    elif kind == "ble":  # runa bluetooth (romb z przekatnymi)
+        pygame.draw.polygon(s, color, [(cx, cy - 24), (cx + 13, cy), (cx, cy + 24), (cx - 13, cy)], 3)
+        pygame.draw.line(s, color, (cx - 13, cy), (cx + 13, cy), 2)
+    elif kind == "flask":  # kolba laboratoryjna
+        pygame.draw.line(s, color, (cx - 5, cy - 24), (cx - 5, cy - 8), 3)
+        pygame.draw.line(s, color, (cx + 5, cy - 24), (cx + 5, cy - 8), 3)
+        pygame.draw.polygon(s, color, [(cx - 5, cy - 8), (cx + 5, cy - 8), (cx + 18, cy + 22), (cx - 18, cy + 22)], 3)
+    elif kind == "hash":  # "#"
+        t = app.font_md.render("#", True, color)
+        s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+    elif kind == "ping":  # radar jak "nodes"
+        pygame.draw.circle(s, color, (cx, cy), 28, 3)
+        pygame.draw.circle(s, color, (cx, cy), 15, 2)
+        pygame.draw.circle(s, color, (cx, cy), 4)
+        pygame.draw.circle(s, color, (cx + 16, cy - 14), 5)
+    elif kind == "check":  # haczyk
+        pygame.draw.line(s, color, (cx - 18, cy + 2), (cx - 4, cy + 16), 4)
+        pygame.draw.line(s, color, (cx - 4, cy + 16), (cx + 20, cy - 16), 4)
+    elif kind == "list":  # 3 wiersze listy
+        for i, dy in enumerate((-14, 0, 14)):
+            pygame.draw.circle(s, color, (cx - 18, cy + dy), 3)
+            pygame.draw.line(s, color, (cx - 10, cy + dy), (cx + 20, cy + dy), 3)
+    elif kind == "info":  # "i" w kole (jak about)
+        pygame.draw.circle(s, color, (cx, cy), 26, 3)
+        t = app.font_md.render("i", True, color)
+        s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+    elif kind == "pin":  # pinezka (jak map)
+        pygame.draw.circle(s, color, (cx, cy - 8), 15, 3)
+        pygame.draw.circle(s, color, (cx, cy - 8), 5)
+        pygame.draw.polygon(s, color, [(cx - 9, cy + 4), (cx + 9, cy + 4), (cx, cy + 22)])
+    elif kind == "advert":  # megafon (uproszczony)
+        pygame.draw.polygon(s, color, [(cx - 6, cy - 8), (cx + 20, cy - 20), (cx + 20, cy + 20), (cx - 6, cy + 8)])
+        pygame.draw.rect(s, color, (cx - 18, cy - 6, 12, 12))
+        pygame.draw.arc(s, color, (cx + 2, cy - 26, 36, 52), -0.7, 0.7, 2)
     else:  # about: "i" w kole
         pygame.draw.circle(s, color, (cx, cy), 26, 3)
         t = app.font_md.render("i", True, color)
         s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+
+
+def _fit_label(font, text, max_w):
+    """Przytnij tekst z '...', zeby zmiescil sie w max_w (tylko przy rysowaniu)."""
+    text = str(text)
+    if font.size(text)[0] <= max_w:
+        return text
+    while text and font.size(text + "...")[0] > max_w:
+        text = text[:-1]
+    return text + "..." if text else ""
+
+
+def draw_tile(app, x, y, tw, th, icon, label, status, selected, proto_col):
+    """Jeden kafelek w stylu ekranu glownego: panel + ramka + ikona + etykieta + status.
+
+    Ten sam uklad co draw_home (ikona ~0.36 wysokosci, etykieta ~0.58,
+    status ~0.76). Przy niskich kafelkach (th < 100) ikona jest pomijana,
+    zeby nic nie wychodzilo poza ramke.
+    """
+    pygame.draw.rect(app.screen, PANEL_COLOR, (x, y, tw, th), border_radius=12)
+    pygame.draw.rect(app.screen, ACCENT_COLOR if selected else CARD_BORDER, (x, y, tw, th), 3 if selected else 1, border_radius=12)
+    icon_col = ACCENT_COLOR if selected else proto_col
+    cx = x + tw // 2
+    if icon and th >= 100:
+        draw_tile_icon(app, icon, cx, y + int(th * 0.36), icon_col)
+        lab_y = y + int(th * 0.58)
+        st_y = y + int(th * 0.76)
+    else:
+        lab_y = y + int(th * 0.30)
+        st_y = y + int(th * 0.62)
+    lab = _fit_label(app.font_md, label, tw - 16)
+    lab_s = app.font_md.render(lab, True, TEXT_COLOR)
+    app.screen.blit(lab_s, (cx - lab_s.get_width() // 2, lab_y))
+    if status:
+        st = _fit_label(app.font_sm, status, tw - 16)
+        st_s = app.font_sm.render(st, True, ACCENT_COLOR if selected else MUTED_COLOR)
+        app.screen.blit(st_s, (cx - st_s.get_width() // 2, st_y))
 
 
 def draw_home(app, w, h, proto_col):
@@ -1576,18 +1758,9 @@ def draw_home(app, w, h, proto_col):
     for i, tile in enumerate(HOME_TILES):
         x, y, tw, th = rects[i]
         sel = i == app.home_idx % len(HOME_TILES)
-        pygame.draw.rect(app.screen, PANEL_COLOR, (x, y, tw, th), border_radius=12)
-        pygame.draw.rect(app.screen, ACCENT_COLOR if sel else CARD_BORDER, (x, y, tw, th), 3 if sel else 1, border_radius=12)
-        icon_col = ACCENT_COLOR if sel else proto_col
-        cx = x + tw // 2
-        draw_tile_icon(app, tile["icon"], cx, y + int(th * 0.36), icon_col)
         label = home_tile_label(tile, getattr(app, "lang", "EN"))
-        lab_s = app.font_md.render(label, True, TEXT_COLOR)
-        app.screen.blit(lab_s, (cx - lab_s.get_width() // 2, y + int(th * 0.58)))
         status = home_tile_status(app, tile)
-        if status:
-            st_s = app.font_sm.render(status, True, ACCENT_COLOR if sel else MUTED_COLOR)
-            app.screen.blit(st_s, (cx - st_s.get_width() // 2, y + int(th * 0.76)))
+        draw_tile(app, x, y, tw, th, tile["icon"], label, status, sel, proto_col)
 
 
 def draw(app):
@@ -1651,8 +1824,6 @@ def draw(app):
         draw_status_popup(app, w, h, proto_col)
     if app.preset_popup:
         draw_preset_popup(app, w, h)
-    if app.menu_open:
-        draw_tab_menu(app)
     draw_status_bar(app, w, h)
     if app.qr_popup is not None:
         draw_qr_popup(app, w, h, proto_col)

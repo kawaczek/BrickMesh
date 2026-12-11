@@ -388,8 +388,6 @@ class BrickMeshApp:
         self.osk_row = 0
         self.osk_col = 0
         self.draft_text = ""
-        self.menu_open = False
-        self.menu_idx = 0
         self.preset_popup = False
         self.status_popup = False
         self.trace_popup = None
