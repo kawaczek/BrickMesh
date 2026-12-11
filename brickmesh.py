@@ -1159,11 +1159,22 @@ class BrickMeshApp:
         self._init_mbtiles()
         self.log("Dependencies installed in lib/!")
 
-    def update_from_github(self):
-        """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
-        base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
+    # Gałąź testowa (beta) do pobrania z menu — np. krok 2 modularizacji.
+    BETA_BRANCH = "muse/modularizacja-krok-2"
+    # Moduły, które istnieją tylko na branchu beta (nie ma ich na main).
+    BETA_EXTRA_FILES = ["brickmesh_tiles.py", "brickmesh_qr.py", "brickmesh_battery.py"]
+
+    def update_from_github(self, branch="main"):
+        """Download BrickMesh app files from github.com/kawaczek/BrickMesh/<branch>.
+
+        branch="main" = wersja stabilna, branch=BETA_BRANCH = beta testowa.
+        """
+        base = f"https://raw.githubusercontent.com/kawaczek/BrickMesh/{branch}"
         files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
-        self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
+        if branch != "main":
+            files = files + list(self.BETA_EXTRA_FILES)
+        title = "Beta BrickMesh (GitHub)" if branch != "main" else "Update BrickMesh (GitHub)"
+        self.flash_popup = {"title": title, "pct": 5, "status": "Connecting to GitHub...", "done": False}
         try:
             staged = {}
             for idx, fn in enumerate(files):
@@ -1186,7 +1197,7 @@ class BrickMeshApp:
                     except Exception:
                         pass
             self.flash_popup.update({"pct": 100, "status": "Update OK! Restart BrickMesh ([A] Close)", "done": True})
-            self.log("Updated BrickMesh from GitHub! Restart app.")
+            self.log(f"Updated BrickMesh from GitHub ({branch})! Restart app.")
         except Exception as exc:
             self.flash_popup.update({"status": f"Update failed: {str(exc)[:38]}", "done": True})
             self.log(f"GitHub update error: {exc}")
@@ -2212,7 +2223,7 @@ class BrickMeshApp:
             self.run_in_thread(self.download_map_tile)
         elif self.tab_idx == 4:  # Radio & Settings
             if self.protocol == "Meshtastic":
-                sel = self.selected_idx % 7
+                sel = self.selected_idx % 8
                 if sel == 0:
                     if self.mt is None:
                         self.log("Connect to Meshtastic first.")
@@ -2244,10 +2255,12 @@ class BrickMeshApp:
                     self.cycle_font_size(2)
                 elif sel == 5:
                     self.run_in_thread(self.install_dependencies_wifi)
-                else:
+                elif sel == 6:
                     self.run_in_thread(self.update_from_github)
+                elif sel == 7:
+                    self.run_in_thread(lambda: self.update_from_github(self.BETA_BRANCH))
             else:
-                sel = self.selected_idx % 12
+                sel = self.selected_idx % 13
                 if sel == 0:
                     self.osk_mode = "name"
                     self.draft_text = "BrickMesh"
@@ -2285,6 +2298,9 @@ class BrickMeshApp:
                 elif sel == 8:
                     self.run_in_thread(self.update_from_github)
                 elif sel == 9:
+                    # Pobierz betę (branch testowy) z GitHuba.
+                    self.run_in_thread(lambda: self.update_from_github(self.BETA_BRANCH))
+                elif sel == 10:
                     # Region MeshCore (flood scope): OSK, puste = brak.
                     self.osk_mode = "flood_scope"
                     self.draft_text = (self.flood_scope or "").lstrip("#")
@@ -2292,7 +2308,7 @@ class BrickMeshApp:
                     self.osk_row = 0
                     self.osk_col = 0
                     self.log("Region (puste = brak): wpisz np. gorzow")
-                elif sel == 10:
+                elif sel == 11:
                     # Tryb hash ścieżki: 0 -> 1 -> 2 -> 0.
                     self.path_hash_mode = next_path_hash_mode(self.path_hash_mode)
                     save_settings(
@@ -2305,7 +2321,7 @@ class BrickMeshApp:
                     if warn:
                         self.log(warn)
                     self.run_in_thread(self._apply_path_hash_mode_thread)
-                else:
+                elif sel == 12:
                     # Manual Add Contacts on/off (oczekujący).
                     self.run_in_thread(self._toggle_manual_add_thread)
         elif self.tab_idx == 5:  # Flash & Range
@@ -2890,6 +2906,7 @@ class BrickMeshApp:
                     f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                     "[Wi-Fi] Update BrickMesh from GitHub",
+                    "[Wi-Fi] Pobierz betę (branch testowy)",
                 ]
             else:
                 p = RADIO_PRESETS[self.preset_idx]
@@ -2908,6 +2925,7 @@ class BrickMeshApp:
                     f"Font Size: {18 + self.font_delta}pt ([A] Cycle)",
                     "[Wi-Fi] Install Dependencies (lib/)",
                     "[Wi-Fi] Update BrickMesh from GitHub",
+                    "[Wi-Fi] Pobierz betę (branch testowy)",
                     f"Flood Scope (region): {self.flood_scope or 'brak'} [A] wpisz",
                     f"Path Hash: {path_hash_label(self.path_hash_mode)} [A] zmień",
                     f"Manual Add Contacts: {_mac} [A] przełącz",
