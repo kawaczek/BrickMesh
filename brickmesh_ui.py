@@ -11,6 +11,7 @@ Uwaga: w draw_qr_popup() oryginał używał niezdefiniowanego CARD_BG
 """
 
 import asyncio
+import math
 import os
 import time
 
@@ -94,6 +95,8 @@ def nodes_tab_items(app):
 
 def chat_context_hint(app):
     """Podpowiedz klawiszy na dolnym pasku dla biezacej zakladki/fokusa (czyste)."""
+    if getattr(app, "show_home", False):
+        return "[A] Open  [D-pad] Choose  [Sel+Start] Exit"
     if app.tab_idx == 1:
         return "[A] Open  [Y] Contact Menu  [Sel] Trace  [Menu] Tabs" if app.focus == "nicklist" else "[A] Send  [Right] Contacts  [X/Y] Win  [Menu] Tabs"
     elif app.tab_idx == 2:
@@ -101,6 +104,118 @@ def chat_context_hint(app):
     elif app.tab_idx == 3:
         return "[A] Cache  [X/Y] Zoom  [Start] Set Pos  [B] Back"
     return "[A] OK  [B] Back  [Menu] Tabs  [Sel+Start] Exit"
+
+
+# --- Ekran glowny (home): siatka kafelkow jak launcher konsoli ---------
+# Kolejnosc kafelkow: najwazniejsze sekcje pierwsze; kazdy kafelek
+# prowadzi do istniejacej zakladki (ten sam tab_idx co nawigacja [Menu]).
+HOME_COLS = 3
+HOME_TILES = [
+    {"tab": 1, "icon": "chat", "label_en": "Chat", "label_pl": "Czat", "status": "chat"},
+    {"tab": 2, "icon": "nodes", "label_en": "Nodes", "label_pl": "Węzły", "status": "nodes"},
+    {"tab": 3, "icon": "map", "label_en": "Map", "label_pl": "Mapa", "status": "map"},
+    {"tab": 0, "icon": "device", "label_en": "Device", "label_pl": "Urządzenie", "status": "device"},
+    {"tab": 4, "icon": "radio", "label_en": "Radio", "label_pl": "Radio", "status": "radio"},
+    {"tab": 5, "icon": "flash", "label_en": "Firmware", "label_pl": "Firmware", "status": "flash"},
+    {"tab": 6, "icon": "console", "label_en": "Console", "label_pl": "Konsola", "status": "console"},
+    {"tab": 7, "icon": "about", "label_en": "About", "label_pl": "O aplikacji", "status": ""},
+]
+
+
+def home_tile_label(tile, lang="EN"):
+    """Etykieta kafelka w jezyku aplikacji (czyste, bez pygame)."""
+    return tile["label_pl"] if lang == "PL" else tile["label_en"]
+
+
+def home_tile_rects(w, h, count=None, cols=HOME_COLS):
+    """Prostokaty kafelkow (x, y, szer, wys) dla ekranu w x h (czyste).
+
+    Siatka wypelnia obszar miedzy naglowkiem (y=68) a dolnym paskiem
+    (h-76), z marginesem 14 i odstepem 14 miedzy kafelkami.
+    """
+    if count is None:
+        count = len(HOME_TILES)
+    rows = max(1, (count + cols - 1) // cols)
+    gap = 14
+    top, bottom = 68, h - 76
+    left, right = 14, w - 14
+    tile_w = (right - left - (cols - 1) * gap) // cols
+    tile_h = (bottom - top - (rows - 1) * gap) // rows
+    rects = []
+    for i in range(count):
+        row, col = divmod(i, cols)
+        x = left + col * (tile_w + gap)
+        y = top + row * (tile_h + gap)
+        rects.append((x, y, tile_w, tile_h))
+    return rects
+
+
+def home_move(idx, dx, dy, count=None, cols=HOME_COLS):
+    """Nowy indeks kafelka po ruchu D-padem po siatce (czyste).
+
+    Ruch ograniczony do krawedzi siatki; w niepelnej ostatniej linii
+    zejscie w dol laduje na ostatnim istniejacym kafelku wiersza.
+    """
+    if count is None:
+        count = len(HOME_TILES)
+    if count <= 0:
+        return 0
+    idx = max(0, min(idx, count - 1))
+    row, col = divmod(idx, cols)
+    rows = (count + cols - 1) // cols
+    col = max(0, min(col + dx, cols - 1))
+    row = max(0, min(row + dy, rows - 1))
+    new = row * cols + col
+    if new >= count:
+        new = count - 1
+    return new
+
+
+def home_tile_status(app, tile):
+    """Krotki status na kafelku (czyste, bez pygame)."""
+    kind = tile.get("status", "")
+    pl = getattr(app, "lang", "EN") == "PL"
+    if kind == "chat":
+        unread = getattr(app, "unread_dm", None)
+        n = sum(unread.values()) if isinstance(unread, dict) else 0
+        if n > 0:
+            return f"{n} {'nowe' if pl else 'new'}"
+        return "Brak nowych" if pl else "No new messages"
+    if kind == "nodes":
+        n = len(getattr(app, "nodes_list", None) or [])
+        return f"{n} {'węzłów' if pl else 'nodes'}"
+    if kind == "device":
+        name = (getattr(app, "xiao_status", None) or {}).get("name", "--")
+        if not name or name == "--":
+            return "Brak radia" if pl else "No radio"
+        return str(name)
+    if kind == "map":
+        return f"Zoom {getattr(app, 'map_zoom', 11)}"
+    if kind == "radio":
+        return str(getattr(app, "protocol", "MeshCore"))
+    if kind == "flash":
+        try:
+            n = len(getattr(app, "catalog", None) or [])
+        except Exception:
+            n = 0
+        return f"{n} firmware"
+    if kind == "console":
+        try:
+            n = len(getattr(app, "logs", None) or [])
+        except Exception:
+            n = 0
+        return f"{n} {'wpisów' if pl else 'entries'}"
+    return ""
+
+
+def home_enter(app):
+    """Wejscie z ekranu glownego w wybrana sekcje (czyste, bez pygame)."""
+    tile = HOME_TILES[app.home_idx % len(HOME_TILES)]
+    app.show_home = False
+    app.tab_idx = tile["tab"]
+    app.selected_idx = 0
+    app.focus = "content"
+    return tile["tab"]
 
 
 
@@ -281,6 +396,10 @@ def handle_action(app):
         app.log(f"Preset: {p[0]} ({p[1]} MHz, 22dBm)")
         save_settings(app.protocol, app.preset_idx, app.lang)
         app.preset_popup = False
+        return
+    if getattr(app, "show_home", False):
+        # Ekran glowny: A wchodzi w wybrany kafelek.
+        home_enter(app)
         return
     if app.menu_open:
         app.tab_idx = app.menu_idx % len(TABS)
@@ -591,6 +710,11 @@ def handle_nav(app, dx, dy):
             app.pending_idx = max(0, app.pending_idx + dy)
         return
 
+    if getattr(app, "show_home", False):
+        # Ekran glowny: D-pad porusza sie po siatce kafelkow.
+        app.home_idx = home_move(app.home_idx, dx, dy)
+        return
+
     if app.tab_idx == 3:  # Offline Map pan
         step = pan_step_degrees(app.map_zoom)
         if dx != 0 or dy != 0:
@@ -673,6 +797,9 @@ def handle_events(app):
                     app.pending_view = False
                 elif app.focus == "nicklist":
                     app.focus = "content"
+                elif not getattr(app, "show_home", False):
+                    # B w dowolnej zakladce wraca na ekran glowny.
+                    app.show_home = True
             elif event.button == 6 and app.osk_open:  # X in OSK -> Shift
                 app.osk_shift = not app.osk_shift
             elif event.button == 7 and app.osk_open:  # Y in OSK -> Space
@@ -768,8 +895,9 @@ def handle_events(app):
                 app.map_zoom = max(6, app.map_zoom - 1)
                 app.run_in_thread(app.download_map_tile, False)
             elif event.button == 12:  # Menu button toggles tab menu
-                app.menu_open = not app.menu_open
-                app.menu_idx = app.tab_idx
+                if not getattr(app, "show_home", False):
+                    app.menu_open = not app.menu_open
+                    app.menu_idx = app.tab_idx
             # Select (14) + Start (13) combo to exit; Start alone on Map saves My Pos
             exit_combo = any(
                 js.get_numbuttons() > 14 and js.get_button(14) and js.get_button(13)
@@ -813,16 +941,17 @@ def draw_osk(app, w, h):
         y += 52
 
 
-def draw_header(app, w):
+def draw_header(app, w, tab_label=None):
     """Rysuje gorny pasek: tytul, zakladka, pigułki protokolu/statusu/baterii. Zwraca kolor protokolu."""
     # Header Bar
     proto_col = ACCENT_COLOR if app.protocol == "MeshCore" else (77, 166, 255)
     pygame.draw.rect(app.screen, PANEL_COLOR, (14, 10, w - 28, 48), border_radius=10)
     pygame.draw.rect(app.screen, CARD_BORDER, (14, 10, w - 28, 48), 1, border_radius=10)
     tab_labels = SHORT_TABS_PL if app.lang == "PL" else SHORT_TABS
+    tab_name = tab_label if tab_label is not None else tab_labels[app.tab_idx]
     title = app.font_md.render("BrickMesh", True, proto_col)
     app.screen.blit(title, (28, 22))
-    sig = app.font_sm.render(f"by kawak.pl  |  {tab_labels[app.tab_idx]}", True, MUTED_COLOR)
+    sig = app.font_sm.render(f"by kawak.pl  |  {tab_name}", True, MUTED_COLOR)
     app.screen.blit(sig, (28 + title.get_width() + 10, 25))
 
     if app.busy:
@@ -1401,6 +1530,66 @@ def draw_qr_popup(app, w, h, proto_col):
     app.screen.blit(hint_s, (bx + (box_w - hint_s.get_width()) // 2, by + box_h - 32))
 
 
+def draw_tile_icon(app, kind, cx, cy, color):
+    """Prosty symbol kafelka rysowany ksztaltami pygame (bez assetow)."""
+    s = app.screen
+    if kind == "chat":  # dymek czatu
+        pygame.draw.rect(s, color, (cx - 26, cy - 24, 52, 36), border_radius=9)
+        pygame.draw.polygon(s, color, [(cx - 16, cy + 10), (cx - 6, cy + 10), (cx - 16, cy + 24)])
+        pygame.draw.rect(s, BG_COLOR, (cx - 16, cy - 12, 32, 4))
+        pygame.draw.rect(s, BG_COLOR, (cx - 16, cy - 2, 22, 4))
+    elif kind == "nodes":  # radar: kregi + blip
+        pygame.draw.circle(s, color, (cx, cy), 28, 3)
+        pygame.draw.circle(s, color, (cx, cy), 15, 2)
+        pygame.draw.circle(s, color, (cx, cy), 4)
+        pygame.draw.circle(s, color, (cx + 16, cy - 14), 5)
+    elif kind == "map":  # pinezka mapy
+        pygame.draw.circle(s, color, (cx, cy - 8), 15, 3)
+        pygame.draw.circle(s, color, (cx, cy - 8), 5)
+        pygame.draw.polygon(s, color, [(cx - 9, cy + 4), (cx + 9, cy + 4), (cx, cy + 22)])
+    elif kind == "device":  # wtyczka USB
+        pygame.draw.rect(s, color, (cx - 13, cy - 14, 26, 30), 4)
+        pygame.draw.line(s, color, (cx - 7, cy - 14), (cx - 7, cy - 26), 3)
+        pygame.draw.line(s, color, (cx + 7, cy - 14), (cx + 7, cy - 26), 3)
+    elif kind == "radio":  # antena z falami
+        pygame.draw.line(s, color, (cx, cy - 24), (cx, cy + 26), 3)
+        pygame.draw.circle(s, color, (cx, cy - 24), 4)
+        pygame.draw.arc(s, color, (cx - 30, cy - 30, 60, 60), -0.7, 0.7, 3)
+        pygame.draw.arc(s, color, (cx - 30, cy - 30, 60, 60), math.pi - 0.7, math.pi + 0.7, 3)
+    elif kind == "flash":  # blyskawica
+        pygame.draw.polygon(s, color, [
+            (cx + 8, cy - 28), (cx - 14, cy + 2), (cx - 3, cy + 2),
+            (cx - 8, cy + 28), (cx + 14, cy - 2), (cx + 3, cy - 2),
+        ])
+    elif kind == "console":  # prompt ">_"
+        t = app.font_md.render(">_", True, color)
+        s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+    else:  # about: "i" w kole
+        pygame.draw.circle(s, color, (cx, cy), 26, 3)
+        t = app.font_md.render("i", True, color)
+        s.blit(t, (cx - t.get_width() // 2, cy - t.get_height() // 2))
+
+
+def draw_home(app, w, h, proto_col):
+    """Ekran glowny: siatka kafelkow (launcher konsoli)."""
+    rects = home_tile_rects(w, h)
+    for i, tile in enumerate(HOME_TILES):
+        x, y, tw, th = rects[i]
+        sel = i == app.home_idx % len(HOME_TILES)
+        pygame.draw.rect(app.screen, PANEL_COLOR, (x, y, tw, th), border_radius=12)
+        pygame.draw.rect(app.screen, ACCENT_COLOR if sel else CARD_BORDER, (x, y, tw, th), 3 if sel else 1, border_radius=12)
+        icon_col = ACCENT_COLOR if sel else proto_col
+        cx = x + tw // 2
+        draw_tile_icon(app, tile["icon"], cx, y + int(th * 0.36), icon_col)
+        label = home_tile_label(tile, getattr(app, "lang", "EN"))
+        lab_s = app.font_md.render(label, True, TEXT_COLOR)
+        app.screen.blit(lab_s, (cx - lab_s.get_width() // 2, y + int(th * 0.58)))
+        status = home_tile_status(app, tile)
+        if status:
+            st_s = app.font_sm.render(status, True, ACCENT_COLOR if sel else MUTED_COLOR)
+            app.screen.blit(st_s, (cx - st_s.get_width() // 2, y + int(th * 0.76)))
+
+
 def draw(app):
     """Render the current tab and status bar."""
     w, h = app.screen.get_size()
@@ -1409,39 +1598,44 @@ def draw(app):
     # Full-Width Layout (Main Menu is on [Menu] button; Chat has right-side Contacts!)
     content_x = 14
     content_w = w - 28
-    proto_col = draw_header(app, w)
+    show_home = getattr(app, "show_home", False)
+    home_title = ("Menu główne" if app.lang == "PL" else "Home") if show_home else None
+    proto_col = draw_header(app, w, home_title)
 
-    if app.tab_idx == 1:  # mIRC Split: Left Window (Status/Chat) + Right Contacts Nicklist
-        nick_w = 248
-        chat_w = content_w - nick_w - 10
-        nick_x = content_x + chat_w + 10
-        ch_border = proto_col if app.focus == "content" else CARD_BORDER
-        nk_border = proto_col if app.focus == "nicklist" else CARD_BORDER
-        pygame.draw.rect(app.screen, PANEL_COLOR, (content_x, 68, chat_w, h - 144), border_radius=10)
-        pygame.draw.rect(app.screen, ch_border, (content_x, 68, chat_w, h - 144), 2 if app.focus == "content" else 1, border_radius=10)
-        pygame.draw.rect(app.screen, PANEL_COLOR, (nick_x, 68, nick_w, h - 144), border_radius=10)
-        pygame.draw.rect(app.screen, nk_border, (nick_x, 68, nick_w, h - 144), 2 if app.focus == "nicklist" else 1, border_radius=10)
+    if show_home:
+        draw_home(app, w, h, proto_col)
     else:
-        pygame.draw.rect(app.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
-        pygame.draw.rect(app.screen, proto_col, (content_x, 68, content_w, h - 144), 1, border_radius=10)
-    y = 84
-    cx = content_x + 16
-    if app.tab_idx == 0:  # Device & Link
-        draw_tab_device(app, cx, y, content_w, proto_col)
-    elif app.tab_idx == 1:  # mIRC-style Mesh Chat + Right Contacts Nicklist
-        draw_tab_chat(app, content_x, content_w, y, cx, h, proto_col)
-    elif app.tab_idx == 2:  # Nodes & Contacts
-        draw_tab_nodes(app, w, content_w, y, cx, proto_col)
-    elif app.tab_idx == 3:  # Offline Map
-        draw_tab_map(app, content_w, y, cx, h, proto_col)
-    elif app.tab_idx == 4:  # Radio & Settings
-        draw_tab_settings(app, content_w, y, cx, proto_col)
-    elif app.tab_idx == 5:  # Flash & Range
-        draw_tab_flash(app, content_w, y, cx, proto_col)
-    elif app.tab_idx == 6:  # Console Logs
-        draw_tab_console(app, y, cx, proto_col)
-    elif app.tab_idx == 7:  # About
-        draw_tab_about(app, y, cx, proto_col)
+        if app.tab_idx == 1:  # mIRC Split: Left Window (Status/Chat) + Right Contacts Nicklist
+            nick_w = 248
+            chat_w = content_w - nick_w - 10
+            nick_x = content_x + chat_w + 10
+            ch_border = proto_col if app.focus == "content" else CARD_BORDER
+            nk_border = proto_col if app.focus == "nicklist" else CARD_BORDER
+            pygame.draw.rect(app.screen, PANEL_COLOR, (content_x, 68, chat_w, h - 144), border_radius=10)
+            pygame.draw.rect(app.screen, ch_border, (content_x, 68, chat_w, h - 144), 2 if app.focus == "content" else 1, border_radius=10)
+            pygame.draw.rect(app.screen, PANEL_COLOR, (nick_x, 68, nick_w, h - 144), border_radius=10)
+            pygame.draw.rect(app.screen, nk_border, (nick_x, 68, nick_w, h - 144), 2 if app.focus == "nicklist" else 1, border_radius=10)
+        else:
+            pygame.draw.rect(app.screen, PANEL_COLOR, (content_x, 68, content_w, h - 144), border_radius=10)
+            pygame.draw.rect(app.screen, proto_col, (content_x, 68, content_w, h - 144), 1, border_radius=10)
+        y = 84
+        cx = content_x + 16
+        if app.tab_idx == 0:  # Device & Link
+            draw_tab_device(app, cx, y, content_w, proto_col)
+        elif app.tab_idx == 1:  # mIRC-style Mesh Chat + Right Contacts Nicklist
+            draw_tab_chat(app, content_x, content_w, y, cx, h, proto_col)
+        elif app.tab_idx == 2:  # Nodes & Contacts
+            draw_tab_nodes(app, w, content_w, y, cx, proto_col)
+        elif app.tab_idx == 3:  # Offline Map
+            draw_tab_map(app, content_w, y, cx, h, proto_col)
+        elif app.tab_idx == 4:  # Radio & Settings
+            draw_tab_settings(app, content_w, y, cx, proto_col)
+        elif app.tab_idx == 5:  # Flash & Range
+            draw_tab_flash(app, content_w, y, cx, proto_col)
+        elif app.tab_idx == 6:  # Console Logs
+            draw_tab_console(app, y, cx, proto_col)
+        elif app.tab_idx == 7:  # About
+            draw_tab_about(app, y, cx, proto_col)
 
     if app.osk_open:
         draw_osk(app, w, h)

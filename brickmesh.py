@@ -293,6 +293,10 @@ class BrickMeshApp:
 
         self.running = True
         self.tab_idx = 1
+        # Ekran glowny (siatka kafelkow): aplikacja startuje na nim,
+        # B z dowolnej zakladki tu wraca.
+        self.show_home = True
+        self.home_idx = 0
         self.focus = "content"  # "content" or "nicklist"
         self.selected_idx = 0
         self.nick_idx = 0
