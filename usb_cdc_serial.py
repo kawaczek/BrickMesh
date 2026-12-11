@@ -184,8 +184,21 @@ class UsbCdcSerial:
             raise usb.core.USBError("USB device lost (XIAO re-enumerated?)")
 
     def read(self, size=1):
-        if not self._rx_buf:
-            self._poll_rx(timeout_ms=25)
+        # Semantyka pyserial: read(size) czeka na `size` bajtow albo do
+        # uplywu self.timeout (ustawianego przez esptool / MeshCore).
+        # Wczesniej czekal tylko 25 ms — w trakcie zapisu flasha stub
+        # potrafi milczec dluzej (kasowanie sektora trwa dziesiatki ms),
+        # a esptool bral pusta odpowiedz za koniec strumienia
+        # ("No more data to read") i przerywal zapis na 1-6%.
+        timeout = self.timeout
+        if timeout is None:
+            timeout = 10.0  # bezpiecznik zamiast czekania w nieskonczonosc
+        deadline = time.time() + max(0.0, float(timeout))
+        while len(self._rx_buf) < size:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            self._poll_rx(timeout_ms=min(100, max(5, int(remaining * 1000))))
         out = bytes(self._rx_buf[:size])
         del self._rx_buf[:size]
         return out
