@@ -62,6 +62,16 @@ from brickmesh_meshcore_settings import (
     pending_contacts_list,
 )
 
+# Krok 2 modularizacji: bateria, QR/kontakt, cache kafelków mapy.
+# Logika jest w modułach; w tym pliku zostają tylko cienkie wywołania.
+from brickmesh_battery import BatteryMonitor
+from brickmesh_qr import (
+    build_qr_matrix,
+    extract_self_contact,
+    format_contact_line,
+)
+from brickmesh_tiles import TileCache
+
 try:
     import pygame
 except ImportError:
@@ -290,6 +300,8 @@ class BrickMeshApp:
         self.tiles_dir = os.path.join(APP_DIR, "tiles")
         os.makedirs(self.tiles_dir, exist_ok=True)
         self.mbtiles_path = os.path.join(self.tiles_dir, "offline.mbtiles")
+        # Krok 2 modularizacji: cache kafelków w brickmesh_tiles.py.
+        self.tiles = TileCache(self.tiles_dir, self.mbtiles_path, log=self.log)
         self._init_mbtiles()
         self.rssi_history = []
         self.last_advert_ts = None
@@ -310,8 +322,9 @@ class BrickMeshApp:
         self.osk_shift = False
         self.osk_mode = "msg"
         self.editing_contact = None
-        self._bat_pct = None
-        self._bat_ts = 0.0
+        # Krok 2 modularizacji: bateria w brickmesh_battery.py
+        # (odczyt z cache 10 s, jak wcześniej).
+        self._battery = BatteryMonitor()
         self.qr_popup = None
         self.osk_row = 0
         self.osk_col = 0
@@ -329,20 +342,7 @@ class BrickMeshApp:
 
     def _get_battery_pct(self):
         """Read TrimUI Brick battery percentage from sysfs (cached 10s)."""
-        now = time.monotonic()
-        if now - self._bat_ts < 10.0:
-            return self._bat_pct
-        self._bat_ts = now
-        try:
-            import glob
-            for p in glob.glob("/sys/class/power_supply/*/capacity"):
-                with open(p, "r", encoding="utf-8") as f:
-                    val = int(f.read().strip())
-                    self._bat_pct = max(0, min(100, val))
-                    return self._bat_pct
-        except Exception:
-            pass
-        return self._bat_pct
+        return self._battery.pct()
 
     def log(self, text):
         """Append a line to the internal log buffer and flush to stdout/log file."""
@@ -1162,7 +1162,7 @@ class BrickMeshApp:
     def update_from_github(self):
         """Download latest BrickMesh app files from github.com/kawaczek/BrickMesh."""
         base = "https://raw.githubusercontent.com/kawaczek/BrickMesh/main"
-        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
+        files = ["brickmesh.py", "usb_cdc_serial.py", "brickmesh_utils.py", "brickmesh_delivery.py", "brickmesh_rooms.py", "brickmesh_meshcore_settings.py", "brickmesh_tiles.py", "brickmesh_qr.py", "brickmesh_battery.py", "PATCH-meshcore-2.3.22-login-nul.patch", "PATCH-meshcore-2.3.22-login-nul.md", "launch.sh", "config.json", "firmware_catalog.json", "README.md"]
         self.flash_popup = {"title": "Update BrickMesh (GitHub)", "pct": 5, "status": "Connecting to GitHub...", "done": False}
         try:
             staged = {}
@@ -1307,134 +1307,34 @@ class BrickMeshApp:
             return
         asyncio.run_coroutine_threadsafe(self._refresh_nodes_async(), self._loop).result(timeout=15)
 
+    # Krok 2 modularizacji: cache kafelków w brickmesh_tiles.py.
+    # Metody poniżej to tylko cienkie delegaty — logika jest w TileCache,
+    # a wywołania w tym pliku działają bez zmian.
     @staticmethod
     def _open_sqlite(path):
         """Open SQLite DB using stdlib sqlite3 or apsw from lib/."""
-        try:
-            import sqlite3
-            return sqlite3.connect(path), True
-        except ImportError:
-            import apsw
-            return apsw.Connection(path), False
+        return TileCache.open_sqlite(path)
 
     def _init_mbtiles(self):
         """Initialize single-file offline.mbtiles SQLite cache if sqlite3 or apsw is available."""
-        try:
-            con, is_std = self._open_sqlite(self.mbtiles_path)
-        except ImportError:
-            self.mbtiles_ok = False
-            return
-        try:
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT)"
-            )
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS tiles ("
-                "zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, "
-                "PRIMARY KEY (zoom_level, tile_column, tile_row))"
-            )
-            if is_std:
-                con.commit()
-            con.close()
-            self.mbtiles_ok = True
-        except Exception as exc:
-            self.mbtiles_ok = False
-            self.log(f"MBTiles init error: {exc}")
+        self.tiles.init_mbtiles()
+        self.mbtiles_ok = self.tiles.mbtiles_ok
 
     def _mbtiles_files(self):
         """Return all .mbtiles files in tiles_dir (external packs first, then offline.mbtiles)."""
-        files = []
-        try:
-            for fn in sorted(os.listdir(self.tiles_dir)):
-                if fn.lower().endswith(".mbtiles"):
-                    p = os.path.join(self.tiles_dir, fn)
-                    if p != self.mbtiles_path:
-                        files.append(p)
-        except Exception:
-            pass
-        if os.path.exists(self.mbtiles_path):
-            files.append(self.mbtiles_path)
-        return files
+        return self.tiles.mbtiles_files()
 
     def _read_tile_bytes(self, z, xt, yt):
         """Read tile bytes from .mbtiles (sqlite3/apsw), .zip packs, or PNG fallback."""
-        if getattr(self, "mbtiles_ok", False):
-            tms_y = (2 ** z - 1) - yt
-            for db_path in self._mbtiles_files():
-                try:
-                    con, _ = self._open_sqlite(db_path)
-                    row = con.execute(
-                        "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                        (z, xt, tms_y),
-                    ).fetchone()
-                    if row is None:
-                        row = con.execute(
-                            "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
-                            (z, xt, yt),
-                        ).fetchone()
-                    con.close()
-                    if row and row[0]:
-                        return bytes(row[0])
-                except Exception:
-                    pass
-        try:
-            for fn in sorted(os.listdir(self.tiles_dir)):
-                if fn.lower().endswith(".zip"):
-                    zp = os.path.join(self.tiles_dir, fn)
-                    with zipfile.ZipFile(zp, "r") as zf:
-                        for key in (f"{z}/{xt}/{yt}.png", f"{z}_{xt}_{yt}.png"):
-                            if key in zf.namelist():
-                                return zf.read(key)
-        except Exception:
-            pass
-        png_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
-        if os.path.exists(png_path):
-            try:
-                with open(png_path, "rb") as f:
-                    return f.read()
-            except Exception:
-                pass
-        return None
+        return self.tiles.read_tile_bytes(z, xt, yt)
 
     def _store_tile_bytes(self, z, xt, yt, data):
         """Save tile bytes into offline.mbtiles if sqlite3/apsw exists, else PNG in tiles/."""
-        if getattr(self, "mbtiles_ok", False):
-            tms_y = (2 ** z - 1) - yt
-            try:
-                con, is_std = self._open_sqlite(self.mbtiles_path)
-                con.execute(
-                    "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?, ?, ?, ?)",
-                    (z, xt, tms_y, data),
-                )
-                if is_std:
-                    con.commit()
-                con.close()
-                return
-            except Exception:
-                pass
-        png_path = os.path.join(self.tiles_dir, f"{z}_{xt}_{yt}.png")
-        try:
-            with open(png_path, "wb") as f:
-                f.write(data)
-        except Exception:
-            pass
+        self.tiles.store_tile_bytes(z, xt, yt, data)
 
     def _get_or_fetch_tile(self, z, xt, yt, cache_only=False):
         """Return tile bytes from .mbtiles/PNG cache, or fetch from OSM and store."""
-        data = self._read_tile_bytes(z, xt, yt)
-        if data is not None:
-            return data, False
-        if cache_only:
-            return None, False
-        n = 2 ** z
-        if xt < 0 or yt < 0 or xt >= n or yt >= n:
-            return None, False
-        url = f"https://tile.openstreetmap.org/{z}/{xt}/{yt}.png"
-        req = urllib.request.Request(url, headers={"User-Agent": "BrickMesh/1.0"})
-        with urllib.request.urlopen(req, timeout=2.5) as r:
-            data = r.read()
-        self._store_tile_bytes(z, xt, yt, data)
-        return data, True
+        return self.tiles.get_or_fetch_tile(z, xt, yt, cache_only=cache_only)
 
     def download_map_tile(self, precache_zooms=True, cache_only=False):
         """Load 3x3 OSM grid from .mbtiles/cache and optionally pre-cache zoom pyramid."""
@@ -1788,34 +1688,31 @@ class BrickMeshApp:
 
     def export_my_contact(self):
         """Export local XIAO name and public key to my_contact.txt."""
-        if self.mc is None or not isinstance(getattr(self.mc, "self_info", None), dict):
+        # Krok 2 modularizacji: format i strażnik w brickmesh_qr.py.
+        contact = extract_self_contact(self.mc)
+        if contact is None:
             self.log("Connect to MeshCore first!")
             return
-        info = self.mc.self_info
-        nm = info.get("name", "BrickMesh")
-        pk = info.get("public_key", "")
+        nm, pk = contact
         out_path = os.path.join(APP_DIR, "my_contact.txt")
         with open(out_path, "w", encoding="utf-8") as f:
-            f.write(f"{nm},{pk}\n")
+            f.write(format_contact_line(nm, pk))
         self.log(f"Exported to my_contact.txt ({nm})")
 
     def show_my_qr(self):
         """Generate and display a QR code popup for the local node contact."""
-        if self.mc is None or not isinstance(getattr(self.mc, "self_info", None), dict):
+        # Krok 2 modularizacji: format i strażnik w brickmesh_qr.py,
+        # macierz QR w brickmesh_qr.build_qr_matrix().
+        contact = extract_self_contact(self.mc)
+        if contact is None:
             self.log("Connect to MeshCore first!")
             return
-        info = self.mc.self_info
-        nm = info.get("name", "BrickMesh")
-        pk = info.get("public_key", "")
+        nm, pk = contact
         if not pk:
             self.log("No public key available.")
             return
         try:
-            import qrcode
-            qr = qrcode.QRCode(version=None, border=2, box_size=1)
-            qr.add_data(f"{nm},{pk}")
-            qr.make(fit=True)
-            self.qr_popup = {"name": nm, "pk": pk, "matrix": qr.get_matrix()}
+            self.qr_popup = {"name": nm, "pk": pk, "matrix": build_qr_matrix(nm, pk)}
         except Exception as exc:
             self.log(f"QR error: {exc}")
 
