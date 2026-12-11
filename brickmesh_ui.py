@@ -93,6 +93,27 @@ def nodes_tab_items(app):
     return ["Channel 0: Public"] + app.nodes_list + ["Refresh", "Import", "Add", "Export"]
 
 
+def ble_scan_label(name, is_meshcore):
+    """Etykieta urzadzenia BLE na liscie: radio MeshCore bez nazwy
+    pokazuje sie jako "MeshCore radio", a nie jako kolejne "Unknown"."""
+    if is_meshcore and (not name or name == "Unknown"):
+        return "MeshCore radio"
+    return name or "Unknown"
+
+
+def ble_scan_window(devices, sel, max_rows=8):
+    """Okno listy skanowania BLE: (start, pokazane), tak zeby wybrany
+    wiersz zawsze byl widoczny. Czyste, bez pygame."""
+    n = len(devices)
+    if n == 0:
+        return 0, []
+    sel = max(0, min(sel, n - 1))
+    if n <= max_rows:
+        return 0, list(devices)
+    start = max(0, min(sel - max_rows + 1, n - max_rows))
+    return start, list(devices[start:start + max_rows])
+
+
 def chat_context_hint(app):
     """Podpowiedz klawiszy na dolnym pasku dla biezacej zakladki/fokusa (czyste)."""
     if getattr(app, "show_home", False):
@@ -260,9 +281,7 @@ def device_tiles(app):
         {"icon": "reboot", "label": "Reboot XIAO", "status": ""},
     ]
     for n, a, rssi, is_mc in (getattr(app, "ble_devices", None) or []):
-        label = n
-        if is_mc and (not n or n == "Unknown"):
-            label = "MeshCore radio"
+        label = ble_scan_label(n, is_mc)
         status = str(a)
         if rssi is not None:
             status = f"{a} {rssi} dBm"
@@ -372,6 +391,7 @@ def handle_osk_action(app):
     elif key == "DEL":
         app.draft_text = app.draft_text[:-1]
     elif key == "SEND":
+        keep_open = False
         if app.osk_mode == "msg":
             app.send_mesh_message(app.draft_text)
         elif app.osk_mode == "name":
@@ -448,8 +468,21 @@ def handle_osk_action(app):
                         app.refresh_nodes()
                     app.run_in_thread(_upd)
                 app.editing_contact = None
-        app.draft_text = ""
-        app.osk_open = False
+        elif app.osk_mode == "ble_pin":
+            # PIN BLE do wybranego urzadzenia: 6 cyfr. Zly format nie
+            # zamyka klawiatury — mozna poprawic i wyslac jeszcze raz.
+            pin = app.draft_text.strip()
+            if len(pin) == 6 and pin.isdigit() and app.ble_pin_target is not None:
+                name, addr, _r, is_mc = app.ble_pin_target
+                app.ble_pin = pin
+                app.ble_pin_target = None
+                app.run_in_thread(app.connect_ble_device, name, addr, is_mc)
+            else:
+                app.log("PIN BLE: 6 cyfr (np. 123456).")
+                keep_open = True
+        if not keep_open:
+            app.draft_text = ""
+            app.osk_open = False
     elif key == "CLOSE":
         app.osk_open = False
     else:
@@ -538,6 +571,19 @@ def handle_action(app):
         save_settings(app.protocol, app.preset_idx, app.lang)
         app.preset_popup = False
         return
+    if getattr(app, "ble_scan_popup", False):
+        # Okienko skanowania BLE: [A] wybiera urzadzenie i otwiera
+        # klawiature z PIN-em BLE (wypelnionym zapisanym PIN-em).
+        if app.ble_devices:
+            dev = app.ble_devices[app.ble_scan_idx % len(app.ble_devices)]
+            app.ble_pin_target = dev
+            app.ble_scan_popup = False
+            app.osk_mode = "ble_pin"
+            app.draft_text = app.ble_pin
+            app.osk_row = 0
+            app.osk_col = 0
+            app.osk_open = True
+        return
     if getattr(app, "show_home", False):
         # Ekran glowny: A wchodzi w wybrany kafelek.
         home_enter(app)
@@ -552,7 +598,7 @@ def handle_action(app):
         if sel == 0:
             app.run_in_thread(app.connect_usb_meshcore)
         elif sel == 1:
-            app.run_in_thread(app.scan_ble_devices)
+            app.open_ble_scan()
         elif sel == 2:
             def _disc():
                 if app.mc is not None:
@@ -828,6 +874,12 @@ def handle_nav(app, dx, dy):
         # Wybór presetu to siatka kafelkow 2x2 — D-pad w 2 osiach.
         app.preset_idx = grid_move(app.preset_idx, dx, dy, len(RADIO_PRESETS), cols=2)
         return
+    if getattr(app, "ble_scan_popup", False):
+        # Okienko skanowania BLE: D-pad chodzi po liscie urzadzen.
+        if app.ble_devices:
+            n = len(app.ble_devices)
+            app.ble_scan_idx = (app.ble_scan_idx + dx + dy) % n
+        return
     if app.osk_open:
         rows = osk_rows(app.osk_shift)
         if dy != 0:
@@ -931,6 +983,8 @@ def handle_events(app):
                     app.flash_popup = None
                 elif app.preset_popup:
                     app.preset_popup = False
+                elif getattr(app, "ble_scan_popup", False):
+                    app.ble_scan_popup = False
                 elif app.osk_open:
                     app.draft_text = app.draft_text[:-1]
                 elif app.pending_view:
@@ -1051,19 +1105,30 @@ def handle_events(app):
 
 def draw_osk(app, w, h):
     """Draw crisp, readable keycap on-screen keyboard overlay with Shift."""
-    ow, oh = w - 36, 336
+    # Tryb ble_pin: nad polem wpisywania nazwa wybranego urzadzenia,
+    # a PIN pokazywany jest gwiazdkami.
+    is_pin = getattr(app, "osk_mode", "") == "ble_pin"
+    top = 34 if is_pin else 0
+    ow, oh = w - 36, 336 + top
     ox, oy = 18, h - oh - 72
     pygame.draw.rect(app.screen, PANEL_COLOR, (ox, oy, ow, oh), border_radius=12)
     pygame.draw.rect(app.screen, ACCENT_COLOR, (ox, oy, ow, oh), 2, border_radius=12)
 
+    if is_pin:
+        tgt = getattr(app, "ble_pin_target", None)
+        tname = ble_scan_label(tgt[0], tgt[3]) if tgt else "?"
+        label = f"BLE PIN — {tname}"[:44]
+        app.screen.blit(app.font_md.render(label, True, ACCENT_COLOR), (ox + 14, oy + 12))
+
     # Input box
-    pygame.draw.rect(app.screen, BG_COLOR, (ox + 14, oy + 12, ow - 28, 44), border_radius=8)
-    pygame.draw.rect(app.screen, CARD_BORDER, (ox + 14, oy + 12, ow - 28, 44), 1, border_radius=8)
-    draft_surf = app.font_md.render(f"> {app.draft_text[-36:]}_", True, TEXT_COLOR)
-    app.screen.blit(draft_surf, (ox + 24, oy + 22))
+    pygame.draw.rect(app.screen, BG_COLOR, (ox + 14, oy + 12 + top, ow - 28, 44), border_radius=8)
+    pygame.draw.rect(app.screen, CARD_BORDER, (ox + 14, oy + 12 + top, ow - 28, 44), 1, border_radius=8)
+    shown = ("*" * len(app.draft_text)) if is_pin else app.draft_text
+    draft_surf = app.font_md.render(f"> {shown[-36:]}_", True, TEXT_COLOR)
+    app.screen.blit(draft_surf, (ox + 24, oy + 22 + top))
 
     rows = osk_rows(app.osk_shift)
-    y = oy + 68
+    y = oy + 68 + top
     for r_idx, row in enumerate(rows):
         x = ox + 16
         is_action_row = r_idx == len(rows) - 1
@@ -1533,6 +1598,43 @@ def draw_status_popup(app, w, h, proto_col):
         sy += 30
 
 
+def draw_ble_scan_popup(app, w, h, proto_col):
+    """Okienko skanowania BLE — urzadzenia zlatują na zywo, w miare
+    wykrywania. [A] wybiera urzadzenie i otwiera wpisywanie PIN-u."""
+    pw, ph = 860, 580
+    px, py = (w - pw) // 2, (h - ph) // 2
+    pygame.draw.rect(app.screen, PANEL_COLOR, (px, py, pw, ph), border_radius=10)
+    pygame.draw.rect(app.screen, ACCENT_COLOR, (px, py, pw, ph), 2, border_radius=10)
+    title = "Skanowanie BLE" if app.lang == "PL" else "Scan BLE"
+    app.screen.blit(app.font_md.render(title, True, ACCENT_COLOR), (px + 20, py + 14))
+    if getattr(app, "ble_scan_done", False):
+        status = f"Znaleziono: {len(app.ble_devices)}" if app.lang == "PL" else f"Found: {len(app.ble_devices)}"
+    else:
+        status = "Skanowanie..." if app.lang == "PL" else "Scanning..."
+    app.screen.blit(app.font_sm.render(status, True, MUTED_COLOR), (px + 20, py + 46))
+    app.screen.blit(app.font_sm.render("[A] Połącz  [B] Zamknij", True, MUTED_COLOR), (px + 20, py + ph - 34))
+    devices = getattr(app, "ble_devices", None) or []
+    if not devices:
+        msg = "Szukam urządzeń BLE w okolicy..." if app.lang == "PL" else "Looking for BLE devices nearby..."
+        app.screen.blit(app.font_sm.render(msg, True, TEXT_COLOR), (px + 20, py + 90))
+        return
+    sel = app.ble_scan_idx % len(devices)
+    start, shown = ble_scan_window(devices, sel)
+    y = py + 84
+    for i, (n, a, rssi, is_mc) in enumerate(shown):
+        idx = start + i
+        label = ble_scan_label(n, is_mc)
+        line2 = f"{a}  {rssi} dBm" if rssi is not None else f"{a}"
+        if idx == sel:
+            pygame.draw.rect(app.screen, ACCENT_COLOR, (px + 14, y - 4, pw - 28, 52), border_radius=8)
+            c1, c2 = BG_COLOR, BG_COLOR
+        else:
+            c1, c2 = TEXT_COLOR, MUTED_COLOR
+        app.screen.blit(app.font_md.render(str(label)[:30], True, c1), (px + 26, y))
+        app.screen.blit(app.font_sm.render(line2, True, c2), (px + 26, y + 26))
+        y += 56
+
+
 def draw_preset_popup(app, w, h):
     """Popup wyboru presetu radia — siatka kafelkow 2x2."""
     tiles = preset_tiles()
@@ -1830,6 +1932,8 @@ def draw(app):
         draw_status_popup(app, w, h, proto_col)
     if app.preset_popup:
         draw_preset_popup(app, w, h)
+    if getattr(app, "ble_scan_popup", False):
+        draw_ble_scan_popup(app, w, h, proto_col)
     draw_status_bar(app, w, h)
     if app.qr_popup is not None:
         draw_qr_popup(app, w, h, proto_col)

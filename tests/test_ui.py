@@ -17,6 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from brickmesh_ui import (
     OSK_ROWS_LOWER,
     OSK_ROWS_UPPER,
+    ble_scan_label,
+    ble_scan_window,
     chat_context_hint,
     nicklist_items,
     nodes_tab_items,
@@ -40,6 +42,28 @@ def test_osk_rows_lower_by_default():
     assert osk_rows(False) is OSK_ROWS_LOWER
     assert osk_rows(False)[0] == list("1234567890")
     assert osk_rows(False)[-1] == ["SHIFT", "SPACE", "DEL", "SEND", "CLOSE"]
+
+
+def test_ble_scan_label_meshcore_radio_vs_unknown():
+    assert ble_scan_label("XIAO S3", True) == "XIAO S3"
+    assert ble_scan_label("XIAO S3", False) == "XIAO S3"
+    assert ble_scan_label("Unknown", True) == "MeshCore radio"
+    assert ble_scan_label(None, True) == "MeshCore radio"
+    assert ble_scan_label("", True) == "MeshCore radio"
+    assert ble_scan_label("Unknown", False) == "Unknown"
+    assert ble_scan_label(None, False) == "Unknown"
+
+
+def test_ble_scan_window_first_page_and_scrolling():
+    devs = [(f"D{i}", f"A{i}", -50 - i, False) for i in range(12)]
+    start, shown = ble_scan_window(devs, 0)
+    assert start == 0 and len(shown) == 8 and shown[0][0] == "D0"
+    start, shown = ble_scan_window(devs, 11)
+    assert start == 4 and len(shown) == 8 and shown[-1][0] == "D11"
+    start, shown = ble_scan_window(devs, 5)
+    assert start == 0 and shown[-1][0] == "D7"
+    assert ble_scan_window([], 0) == (0, [])
+    assert ble_scan_window(devs[:3], 2) == (0, devs[:3])
 
 
 def test_osk_rows_upper_with_shift():

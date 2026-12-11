@@ -310,7 +310,15 @@ class BrickMeshApp:
         self.catalog = load_catalog()
         self.serial_ports = detect_serial_ports()
         self.ble_devices = []
-        self.ble_pin = "123456"
+        self.ble_pin = str(load_ble_config().get("pin", "123456") or "123456")
+        # Okienko skanowania BLE: urzadzenia zlatują na zywo, wybor [A]
+        # otwiera klawiature z PIN-em BLE. _ble_scan_gen odcina stary
+        # skan, gdy uzytkownik zamknie okienko i otworzy je ponownie.
+        self.ble_scan_popup = False
+        self.ble_scan_idx = 0
+        self.ble_scan_done = False
+        self.ble_pin_target = None
+        self._ble_scan_gen = 0
         self.protocol = _st.get("protocol", "MeshCore")
         self.lang = _st.get("lang", "EN")
         self.nodes_list = []
@@ -690,14 +698,25 @@ class BrickMeshApp:
 
         asyncio.run_coroutine_threadsafe(_connect(), self._loop).result(timeout=25)
 
-    def scan_ble_devices(self):
-        """Scan for nearby MeshCore BLE devices using bleak (12s).
+    def open_ble_scan(self):
+        """Otworz okienko skanowania BLE i wystartuj skanowanie w tle.
 
-        Wyniki filtrowane po serwisie BLE MeshCore (0xFEF3): jezeli jakies
-        radio MeshCore rozglasza sie w okolicy, lista pokazuje TYLKO je
-        (najsilniejszy sygnal pierwszy). Jezeli zadnego nie ma, pokazywane
-        sa wszystkie urzadzenia BLE — zeby skan nigdy nie wygladal na pusty
-        z powodu zbyt restrykcyjnego filtra.
+        Okienko pokazuje urzadzenia na zywo, w miare wykrywania — nie
+        trzeba czekac na koniec skanowania, zeby cos wybrac.
+        """
+        self._ble_scan_gen += 1
+        self.ble_scan_popup = True
+        self.ble_scan_idx = 0
+        self.ble_scan_done = False
+        self.ble_devices = []
+        self.run_in_thread(self.scan_ble_devices)
+
+    def scan_ble_devices(self):
+        """Skanuj BLE na zywo (12 s): urzadzenia trafiaja na liste w miare
+        wykrywania (callback bleak), a nie dopiero po zakonczeniu skanu.
+
+        Skan przerywa sie sam, gdy uzytkownik zamknie okienko albo otworzy
+        je ponownie (nowy _ble_scan_gen).
         """
         try:
             from bleak import BleakScanner
@@ -705,23 +724,35 @@ class BrickMeshApp:
             self.log("bleak not installed (pip install bleak).")
             return
 
+        gen = self._ble_scan_gen
+
         async def _scan():
             self.log("Scanning BLE devices (12s)...")
-            found = await BleakScanner.discover(timeout=12.0, return_adv=True)
-            # Krok 6 modularizacji: mapowanie wynikow w brickmesh_radio.py.
-            devices = format_ble_scan(found)
+            raw = {}
+
+            def _cb(dev, adv):
+                raw[dev.address] = (dev, adv)
+                # Krok 6 modularizacji: mapowanie wynikow w brickmesh_radio.py.
+                self.ble_devices = format_ble_scan(raw)
+
+            scanner = BleakScanner(detection_callback=_cb)
+            await scanner.start()
+            try:
+                for _ in range(24):  # 12 s po 0,5 s
+                    if not self.ble_scan_popup or gen != self._ble_scan_gen:
+                        break
+                    await asyncio.sleep(0.5)
+            finally:
+                await scanner.stop()
+            self.ble_scan_done = True
+            devices = self.ble_devices
             mesh = [d for d in devices if d[3]]
             if mesh:
-                self.ble_devices = mesh
-                self.log(f"Found {len(mesh)} MeshCore BLE radio(s) — strongest first. Select & press A.")
+                self.log(f"Found {len(mesh)} MeshCore BLE radio(s) of {len(devices)} device(s). Select & press A.")
             elif devices:
-                self.ble_devices = devices
-                self.log(f"No MeshCore radio found — showing all {len(devices)} BLE device(s).")
+                self.log(f"No MeshCore radio found — {len(devices)} BLE device(s). Select & press A.")
             else:
-                self.ble_devices = []
                 self.log("No BLE devices found.")
-            for n, a, r, mc in self.ble_devices:
-                self.log(f"  BLE: {n} {a} {r} dBm{' [MeshCore]' if mc else ''}")
 
         asyncio.run(_scan())
 
