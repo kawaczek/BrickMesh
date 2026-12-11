@@ -84,6 +84,18 @@ from brickmesh_settings import (
     save_settings,
 )
 
+# Krok 3b modularizacji: katalog firmware w brickmesh_firmware.py.
+# Logika jest w module; w tym pliku zostają tylko importy pod
+# oryginalnymi nazwami, żeby wywołania działały bez zmian.
+from brickmesh_firmware import (
+    CATALOG_PATH,
+    FIRMWARE_DIR,
+    load_catalog,
+    parse_meshcore_releases,
+    parse_meshtastic_release,
+    save_catalog,
+)
+
 try:
     import pygame
 except ImportError:
@@ -91,8 +103,8 @@ except ImportError:
     sys.exit(1)
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-FIRMWARE_DIR = os.path.join(APP_DIR, "firmware")
-CATALOG_PATH = os.path.join(APP_DIR, "firmware_catalog.json")
+# FIRMWARE_DIR / CATALOG_PATH przeniesione do brickmesh_firmware.py
+# (krok 3b modularizacji) i importowane na górze pliku.
 # BLE_CONFIG_PATH / SETTINGS_PATH przeniesione do brickmesh_settings.py
 # (krok 3a modularizacji) i importowane na górze pliku.
 
@@ -159,18 +171,9 @@ def detect_serial_ports():
     return ports
 
 
-def load_catalog():
-    """Load firmware catalog from firmware_catalog.json."""
-    if not os.path.exists(CATALOG_PATH):
-        return []
-    with open(CATALOG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save_catalog(items):
-    """Persist firmware catalog to firmware_catalog.json."""
-    with open(CATALOG_PATH, "w", encoding="utf-8") as f:
-        json.dump(items, f, indent=2)
+# load_catalog() / save_catalog() przeniesione do brickmesh_firmware.py
+# (krok 3b modularizacji) i importowane na górze pliku, żeby nazwa
+# nadal istniała w tym module.
 
 
 # load_ble_config() / save_ble_config() przeniesione do
@@ -887,19 +890,8 @@ class BrickMeshApp:
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 releases = json.loads(resp.read().decode("utf-8"))
-            for rel in releases:
-                tag = rel.get("tag_name", "")
-                for asset in rel.get("assets", []):
-                    name = asset.get("name", "")
-                    if name.startswith("Xiao_S3_WIO_") and name.endswith("-merged.bin"):
-                        role = name.split("-v")[0].replace("Xiao_S3_WIO_", "")
-                        if role not in found_by_role:
-                            found_by_role[role] = {
-                                "name": f"MeshCore {role} ({tag})",
-                                "filename": name,
-                                "offset": "0x0",
-                                "url": asset.get("browser_download_url", ""),
-                            }
+            # Krok 3b: parsowanie release'ów w brickmesh_firmware.py.
+            found_by_role.update(parse_meshcore_releases(releases))
         except Exception as exc:
             self.log(f"GitHub fetch error: {exc}")
             return
@@ -910,17 +902,10 @@ class BrickMeshApp:
             mt_req = urllib.request.Request(mt_url, headers={"User-Agent": "BrickMesh/1.0"})
             with urllib.request.urlopen(mt_req, timeout=10) as resp:
                 mt_rel = json.loads(resp.read().decode("utf-8"))
-            mt_tag = mt_rel.get("tag_name", "")
-            for asset in mt_rel.get("assets", []):
-                aname = asset.get("name", "")
-                if aname.startswith("firmware-esp32s3-") and aname.endswith(".zip"):
-                    found_by_role["meshtastic_xiao_s3"] = {
-                        "name": f"Meshtastic XIAO S3 ({mt_tag})",
-                        "filename": aname,
-                        "offset": "0x0",
-                        "url": asset.get("browser_download_url", ""),
-                    }
-                    break
+            # Krok 3b: wybór zipa w brickmesh_firmware.py.
+            mt_entry = parse_meshtastic_release(mt_rel)
+            if mt_entry is not None:
+                found_by_role[mt_entry[0]] = mt_entry[1]
         except Exception as exc:
             self.log(f"Meshtastic fetch error: {exc}")
 
