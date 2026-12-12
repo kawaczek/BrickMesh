@@ -403,6 +403,94 @@ def test_connection_pill_shows_mode_and_state():
     assert p["color"] == "error"
 
 
+def test_connection_pill_icon_follows_actual_transport():
+    from brickmesh_ui import connection_pill
+
+    # Aktywna sesja BLE wygrywa z zapisanym trybem USB: znaczek BT
+    # ma znaczyc "jestem po BT", a nie "wybralem tryb".
+    p = connection_pill(_app(connection_mode="usb", _mc_transport="ble",
+                             busy=False, mc=object(), mt=None))
+    assert p["icon"] == "ble" and p["label"] == "BLE · Connected"
+    # I odwrotnie: sesja USB przy zapisanym trybie BLE -> wtyczka.
+    p = connection_pill(_app(connection_mode="ble", _mc_transport="usb",
+                             busy=False, mc=object(), mt=None))
+    assert p["icon"] == "device" and p["label"] == "USB · Connected"
+    # Bez sesji (Busy/OFFLINE): ikona wybranego trybu.
+    p = connection_pill(_app(connection_mode="ble", _mc_transport=None,
+                             busy=True, mc=None, mt=None))
+    assert p["icon"] == "ble" and p["label"] == "BLE · Busy"
+
+
+class _FakeSurf:
+    def __init__(self, w=80, h=16):
+        self._w, self._h = w, h
+        self.blits = []
+
+    def get_width(self):
+        return self._w
+
+    def get_height(self):
+        return self._h
+
+    def get_size(self):
+        return (1024, 768)
+
+    def blit(self, surf, pos):
+        self.blits.append((surf, pos))
+
+
+class _FakeFont:
+    def render(self, text, _aa, _color):
+        return _FakeSurf(w=max(10, len(str(text)) * 8), h=16)
+
+
+def _fake_pygame(calls):
+    draw = SimpleNamespace(
+        rect=lambda *a, **k: calls.append(("rect", a)),
+        line=lambda *a, **k: calls.append(("line", a)),
+        lines=lambda *a, **k: calls.append(("lines", a)),
+        polygon=lambda *a, **k: calls.append(("polygon", a)),
+        circle=lambda *a, **k: calls.append(("circle", a)),
+    )
+    return SimpleNamespace(draw=draw)
+
+
+def test_header_and_device_pill_draw_bluetooth_icon():
+    import brickmesh_ui
+    from brickmesh_ui import draw_connection_pill, draw_header
+
+    calls = []
+    orig = brickmesh_ui.pygame
+    brickmesh_ui.pygame = _fake_pygame(calls)
+    try:
+        app = _app(
+            protocol="MeshCore", lang="PL", tab_idx=0, busy=False,
+            mc=object(), mt=None, connection_mode="ble",
+            _mc_transport="ble", screen=_FakeSurf(),
+            font_sm=_FakeFont(), font_md=_FakeFont(),
+            _get_battery_pct=lambda: 90,
+        )
+        # Gorna pigulka CONNECTED (kazda zakladka): runa BT to
+        # 1 pion (line) + 2 przekatne (lines) obok napisu.
+        draw_header(app, 1024)
+        kinds = [c[0] for c in calls]
+        assert kinds.count("line") >= 1 and kinds.count("lines") == 2
+        # Pigulka w Urzadzeniu: ta sama runa, wieksza.
+        calls.clear()
+        assert draw_connection_pill(app, 30, 100) == 36
+        kinds = [c[0] for c in calls]
+        assert kinds.count("line") >= 1 and kinds.count("lines") == 2
+        # Sesja USB: wtyczka (prostokat + bolce), bez runy BT.
+        app._mc_transport = "usb"
+        app.connection_mode = "usb"
+        calls.clear()
+        draw_header(app, 1024)
+        kinds = [c[0] for c in calls]
+        assert "lines" not in kinds
+    finally:
+        brickmesh_ui.pygame = orig
+
+
 def test_settings_tiles_meshtastic_app_only():
     from brickmesh_ui import settings_tiles
 

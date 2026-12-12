@@ -598,13 +598,27 @@ def settings_tiles(app):
 def connection_pill(app):
     """Pigulka statusu polaczenia (czysta, testowalna, bez pygame).
 
-    Pokazuje wybrany tryb (BLE z ikona BT / USB) i aktualny stan:
-    Connected / Busy / Disconnected.
+    Ikona pokazuje RZECZYWISTY transport aktywnej sesji
+    (_mc_transport): znaczek Bluetooth tylko, gdy polaczenie jest
+    po BLE, wtyczka tylko, gdy po USB. Bez aktywnej sesji pokazuje
+    wybrany tryb (to, czym aplikacja bedzie sie laczyc), zeby przy
+    Busy/OFFLINE tez bylo widac BLE albo USB.
     """
+    connected = (
+        getattr(app, "mc", None) is not None
+        or getattr(app, "mt", None) is not None
+    )
+    transport = getattr(app, "_mc_transport", None)
+    if connected and isinstance(transport, str) and transport.lower() in ("ble", "usb"):
+        mode = transport.lower()
+    elif getattr(app, "mt", None) is not None:
+        mode = "usb"  # Meshtastic laczy sie tylko po USB.
+    else:
+        mode = getattr(app, "connection_mode", "usb")
     return connection_status_pill(
-        getattr(app, "connection_mode", "usb"),
+        mode,
         bool(getattr(app, "busy", False)),
-        getattr(app, "mc", None) is not None or getattr(app, "mt", None) is not None,
+        connected,
     )
 
 
@@ -1517,6 +1531,38 @@ def draw_osk(app, w, h):
         y += 52
 
 
+def draw_transport_icon(surface, cx, cy, kind, color, scale=1.0):
+    """Czytelny znaczek transportu rysowany ksztaltami pygame (nie emoji).
+
+    kind="ble": prawdziwa runa Bluetooth (pion + dwa trojkaty +
+    skrzyzowane przekatne), a nie sam romb — romb byl za maly
+    i nie do rozpoznania w pigulce. kind="device"/"usb": wtyczka
+    USB z bolcami i kablem. scale=1 daje ikone ok. 22 px wysokosci
+    (gorna pigulka), scale=2 ikone kafelka.
+    """
+    def p(dx, dy):
+        return (int(round(cx + dx * scale)), int(round(cy + dy * scale)))
+
+    width = max(2, int(round(3 * scale)))
+    if kind == "ble":
+        # Pion runy.
+        pygame.draw.line(surface, color, p(0, -11), p(0, 11), width)
+        # Gorny trojkat + przekatna w dol w lewo.
+        pygame.draw.lines(surface, color, False,
+                          [p(0, -11), p(8, -5), p(-7, 6)], width)
+        # Dolny trojkat + przekatna w gore w lewo.
+        pygame.draw.lines(surface, color, False,
+                          [p(-7, -6), p(8, 5), p(0, 11)], width)
+    else:
+        # Wtyczka USB: korpus, dwa bolce i krotki kabel.
+        x0, y0 = p(-6, -3)
+        x1, y1 = p(6, 7)
+        pygame.draw.rect(surface, color, (x0, y0, x1 - x0, y1 - y0), width)
+        pygame.draw.line(surface, color, p(-3, -3), p(-3, -9), width)
+        pygame.draw.line(surface, color, p(3, -3), p(3, -9), width)
+        pygame.draw.line(surface, color, p(0, 7), p(0, 11), width)
+
+
 def draw_header(app, w, tab_label=None):
     """Rysuje gorny pasek: tytul, zakladka, pigułki protokolu/statusu/baterii. Zwraca kolor protokolu."""
     # Header Bar
@@ -1546,10 +1592,18 @@ def draw_header(app, w, tab_label=None):
     app.screen.blit(bat_surf, (bat_x + 8, 24))
 
     badge = app.font_sm.render(badge_txt, True, BG_COLOR)
-    bw = badge.get_width() + 18
+    # Znaczek transportu OBOK napisu CONNECTED/BUSY/OFFLINE w gornej
+    # pigulce (widocznej na kazdej zakladce i ekranie glownym):
+    # runa Bluetooth = sesja BLE, wtyczka = sesja USB. Bez tego
+    # Lukasz nie widzial, czy jest po BT — ikona byla tylko
+    # w zakladce Urzadzenie.
+    icon_w = 24
+    bw = icon_w + badge.get_width() + 18
     bx_pill = bat_x - bw - 10
     pygame.draw.rect(app.screen, badge_col, (bx_pill, 20, bw, 28), border_radius=14)
-    app.screen.blit(badge, (bx_pill + 9, 24))
+    draw_transport_icon(app.screen, bx_pill + 15, 34,
+                        connection_pill(app)["icon"], BG_COLOR)
+    app.screen.blit(badge, (bx_pill + 9 + icon_w, 24))
 
     # Protocol Pill next to Status Pill
     p_surf = app.font_sm.render(app.protocol.upper(), True, BG_COLOR)
@@ -1566,33 +1620,19 @@ def draw_connection_pill(app, x, y):
     Ikona to symbol Bluetooth (runa rysowana ksztaltami pygame, nie
     emoji) dla BLE albo wtyczka USB dla USB. Kolor: zielony =
     Connected, zolty = Busy, czerwony = Disconnected. Zwraca
-    wysokosc pigulki (32), zeby zakladka mogla przesunac kafelki.
+    wysokosc pigulki (36), zeby zakladka mogla przesunac kafelki.
     """
     pill = connection_pill(app)
     col = {"accent": ACCENT_COLOR, "warn": WARN_COLOR, "error": ERR_COLOR}[pill["color"]]
     label = pill["label"]
     surf = app.font_sm.render(label, True, BG_COLOR)
-    # Ikona 22 px + odstep + tekst + marginesy.
-    pw = 22 + 8 + surf.get_width() + 18
-    ph = 32
-    pygame.draw.rect(app.screen, col, (x, y, pw, ph), border_radius=16)
-    icon_cx = x + 16
-    icon_cy = y + ph // 2
-    if pill["icon"] == "ble":
-        # Maly symbol Bluetooth: romb + pion + poziom (jak w kafelku).
-        h = 9
-        pygame.draw.polygon(app.screen, BG_COLOR, [
-            (icon_cx, icon_cy - h), (icon_cx + 6, icon_cy),
-            (icon_cx, icon_cy + h), (icon_cx - 6, icon_cy),
-        ], 2)
-        pygame.draw.line(app.screen, BG_COLOR, (icon_cx, icon_cy - h), (icon_cx, icon_cy + h), 2)
-        pygame.draw.line(app.screen, BG_COLOR, (icon_cx - 6, icon_cy), (icon_cx + 6, icon_cy), 2)
-    else:
-        # Mala wtyczka USB.
-        pygame.draw.rect(app.screen, BG_COLOR, (icon_cx - 5, icon_cy - 5, 10, 12), 2)
-        pygame.draw.line(app.screen, BG_COLOR, (icon_cx - 3, icon_cy - 5), (icon_cx - 3, icon_cy - 10), 2)
-        pygame.draw.line(app.screen, BG_COLOR, (icon_cx + 3, icon_cy - 5), (icon_cx + 3, icon_cy - 10), 2)
-    app.screen.blit(surf, (x + 30, y + (ph - surf.get_height()) // 2))
+    # Duza, czytelna ikona transportu (28 px) + odstep + tekst.
+    pw = 28 + 8 + surf.get_width() + 18
+    ph = 36
+    pygame.draw.rect(app.screen, col, (x, y, pw, ph), border_radius=18)
+    draw_transport_icon(app.screen, x + 18, y + ph // 2,
+                        pill["icon"], BG_COLOR, scale=1.25)
+    app.screen.blit(surf, (x + 36, y + (ph - surf.get_height()) // 2))
     return ph
 
 
@@ -1974,7 +2014,7 @@ def draw_tab_about(app, y, cx, proto_col):
         ("  Wykres SNR: Radio (dolny obszar, ostatnie 50 pomiarow).", TEXT_COLOR),
         ("  Wygaszacz: Ustawienia (30 s / 1 / 2 / 5 / 10 min / nigdy,", TEXT_COLOR),
         ("  domyslnie 1 min; dowolny przycisk budzi, radio dziala).", TEXT_COLOR),
-        ("", TEXT_COLOR),
+        ("Status u gory: znaczek Bluetooth = BLE, wtyczka = USB.", TEXT_COLOR),
         ("Offline Maps: tiles/offline.mbtiles, *.zip or PNG (z=6..19)", MUTED_COLOR),
         ("Contacts Import: contacts_import.txt  |  Export: my_contact.txt", MUTED_COLOR),
         ("GitHub: github.com/kawaczek/BrickMesh", proto_col),
@@ -2257,10 +2297,8 @@ def draw_tile_icon(app, kind, cx, cy, color):
             pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 24, cy + sy * 10), 3)
             pygame.draw.line(s, color, (cx + sx * 24, cy + sy * 24), (cx + sx * 10, cy + sy * 24), 3)
         pygame.draw.circle(s, color, (cx, cy), 4)
-    elif kind == "ble":  # symbol Bluetooth (runa: romb + pion + poziom)
-        pygame.draw.polygon(s, color, [(cx, cy - 24), (cx + 13, cy), (cx, cy + 24), (cx - 13, cy)], 3)
-        pygame.draw.line(s, color, (cx, cy - 24), (cx, cy + 24), 2)
-        pygame.draw.line(s, color, (cx - 13, cy), (cx + 13, cy), 2)
+    elif kind == "ble":  # symbol Bluetooth (prawdziwa runa BT)
+        draw_transport_icon(s, cx, cy, "ble", color, scale=2.0)
     elif kind == "flask":  # kolba laboratoryjna
         pygame.draw.line(s, color, (cx - 5, cy - 24), (cx - 5, cy - 8), 3)
         pygame.draw.line(s, color, (cx + 5, cy - 24), (cx + 5, cy - 8), 3)
