@@ -197,12 +197,20 @@ def format_ble_scan(found):
         items = [(d.address, (d, None)) for d in found]
     for addr, pair in items:
         dev, adv = pair if isinstance(pair, tuple) else (pair, None)
-        name = getattr(dev, "name", None) or "Unknown"
         uuids = []
         rssi = None
+        adv_name = None
         if adv is not None:
             uuids = list(getattr(adv, "service_uuids", []) or [])
             rssi = getattr(adv, "rssi", None)
+            adv_name = getattr(adv, "local_name", None)
+        # Nazwa z reklamy BLE (adv.local_name) jest biezaca; dev.name
+        # to alias BlueZ, ktory potrafi byc stary/cache'owany. Np.
+        # radio o nazwie wezla "Meshbrick" rozglasza sie jako
+        # "MeshCore-Meshbrick", a aplikacja telefonu pokazuje
+        # domyslne "MeshCore-7383DEDA" (poczatek klucza publicznego).
+        # Adres MAC w okienku skanu rozstrzyga, ze to to samo radio.
+        name = adv_name or getattr(dev, "name", None) or "Unknown"
         is_mc = any(_is_meshcore_uuid(u) for u in uuids)
         if not is_mc:
             # Radio companion BLE: nazwa "MeshCore-..." + usluga Nordic

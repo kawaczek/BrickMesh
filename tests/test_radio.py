@@ -251,6 +251,26 @@ def test_format_ble_scan_flags_meshcore_by_uart_service_and_name():
     assert by_addr["AA:BB:CC:DD:EE:08"][3] is False
 
 
+def test_format_ble_scan_prefers_advertised_local_name():
+    # Cegla 2026-12-12: radio rozglasza "MeshCore-Meshbrick"
+    # (nazwa wezla), telefon pokazuje "MeshCore-7383DEDA"
+    # (poczatek klucza publicznego), a BlueZ moze trzymac stary
+    # alias w dev.name. Biezaca nazwa z reklamy wygrywa.
+    uart = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+    adv = SimpleNamespace(
+        service_uuids=[uart], rssi=-33, local_name="MeshCore-Meshbrick"
+    )
+    found = {
+        "1C:DB:D4:5C:48:45": (
+            SimpleNamespace(name="MeshCore-7383DEDA", address="1C:DB:D4:5C:48:45"),
+            adv,
+        ),
+    }
+    assert format_ble_scan(found) == [
+        ("MeshCore-Meshbrick", "1C:DB:D4:5C:48:45", -33, True)
+    ]
+
+
 def test_format_ble_scan_empty_and_no_adv():
     assert format_ble_scan({}) == []
     devs = [SimpleNamespace(name="X", address="AA:BB")]

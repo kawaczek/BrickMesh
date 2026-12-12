@@ -152,6 +152,11 @@ from brickmesh_nodes import (
 # Radar na żywo + wykres SNR: czysta historia sygnału w brickmesh_signal.py.
 from brickmesh_signal import record_signal
 
+# Naprawa zegara asyncio na Knulli (clock_getres ~548 s psuje
+# wait_for/timeout, a przez to parowanie i laczenie BLE):
+# brickmesh_asyncio_fix.py.
+from brickmesh_asyncio_fix import fix_loop_clock_resolution
+
 # Wygaszacz ekranu: czarny ekran + gaszenie podświetlenia przez sysfs,
 # pętla i radio działają dalej (brickmesh_screensaver.py).
 from brickmesh_screensaver import (
@@ -432,6 +437,11 @@ class BrickMeshApp:
             backlight=BacklightController(),
         )
         self._loop = asyncio.new_event_loop()
+        # Knulli: clock_getres(CLOCK_MONOTONIC) ~548 s -> kazde
+        # wait_for/timeout <9 min padalo od razu, wiec BLE nigdy
+        # sie nie parowalo/laczylo. Napraw przed startem petli.
+        if fix_loop_clock_resolution(self._loop):
+            self.log("Naprawiono rozdzielczosc zegara asyncio (Knulli) — timery BLE/D-Bus dzialaja.")
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         if should_auto_connect_usb(self.connection_mode, self.serial_ports):
             self.run_in_thread(self.connect_usb_meshcore)
@@ -845,6 +855,7 @@ class BrickMeshApp:
         gen = self._ble_scan_gen
 
         async def _scan():
+            fix_loop_clock_resolution()
             self.log("Scanning BLE devices (12s)...")
             raw = {}
 
@@ -908,7 +919,10 @@ class BrickMeshApp:
         last_exc = None
         for attempt in (1, 2):
             try:
-                asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=15)
+                # Parowanie (discovery + PIN + connect) potrafi zajac
+                # >15 s; na cegle samo polaczenie po naprawie zegara
+                # zajelo 8,5 s. 45 s daje zapas bez zawieszania UI.
+                asyncio.run_coroutine_threadsafe(_ble_conn(), self._loop).result(timeout=45)
                 return
             except Exception as exc:
                 last_exc = exc
@@ -1227,7 +1241,7 @@ class BrickMeshApp:
         "brickmesh_esptool_run.py", "brickmesh_connection.py",
         "brickmesh_suggest.py",
         "brickmesh_radar.py", "brickmesh_signal.py",
-        "brickmesh_screensaver.py",
+        "brickmesh_screensaver.py", "brickmesh_asyncio_fix.py",
     ]
 
     def update_from_github(self, branch="main"):
